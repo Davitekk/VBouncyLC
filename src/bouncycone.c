@@ -62,6 +62,10 @@ vlc_module_begin()
     add_integer_with_range("bouncycone-size", 100, 50, 200,
                            N_("Cone size (%)"),
                            N_("Cone size relative to VLC's own centred cone"), false)
+    add_float_with_range("bouncycone-jelly", 1.0, 0.0, 4.0,
+                         N_("Jelly Physics Amplifier"),
+                         N_("How squishy the cone is: 1 is normal, 0 is rigid, higher squashes "
+                            "and stretches more and wobbles longer after each landing"), false)
     add_bool("bouncycone-dance", false, N_("Dance left and right"),
              N_("Hop in a V between the centre and both sides instead of bouncing in place"),
              false)
@@ -489,7 +493,8 @@ static int Open(vlc_object_t *obj)
     sys->shutter = strength * BC_SHUTTER;
 
     dance_layout_t layout = dance_layout((float)sys->img.w / (float)sys->img.h,
-                                         (int)size, intensity, dance);
+                                         (int)size, intensity, dance,
+                                         var_InheritFloat(p_filter, "bouncycone-jelly"));
     if (image_downscale_box(&sys->img, (unsigned)ceilf(2.f * layout.cone_h)) != 0)
         goto error_img;
     sys->img_half = sys->img;

@@ -58,7 +58,7 @@ static double margin_of(dance_pose_t p)
 
 static void test_layout_default(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     CHECK(fabsf(l.cone_h - 0.13f * BC_FRAME_H) <= 0.5f);
     CHECK(fabsf(l.cone_w - l.cone_h * 0.85f) < 1e-3f);
     CHECK(l.cx == BC_FRAME_W / 2.f);
@@ -86,7 +86,7 @@ static void plain_sample(double t, dance_pose_t p, void *v)
 
 static void test_dance_off_in_place(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 0);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 0, 1.f);
     CHECK(l.spread == 0.f);
     CHECK(l.rise == 0.f);
     dance_t *d = dance_new(&l);
@@ -126,22 +126,24 @@ static void test_layout_fit_extremes(void)
     const float intens[] = { 0.25f, 1.f, 2.f, 5.f, 10.f };
     double bt[14], bp[14];
     for (int k = 0; k < 14; k++) { bt[k] = 0.5 * k; bp[k] = 0.5; }
+    const float jellies[] = { 0.f, 1.f, 2.5f, 4.f };
+    for (int j = 0; j < 4; j++)
     for (int dn = 0; dn <= 1; dn++)
         for (int a = 0; a < 2; a++)
             for (int s = 0; s < 3; s++)
-                for (int i = 0; i < 3; i++) {
-                    dance_layout_t l = dance_layout(aspects[a], sizes[s], intens[i], dn);
+                for (int i = 0; i < 5; i++) {
+                    dance_layout_t l = dance_layout(aspects[a], sizes[s], intens[i], dn, jellies[j]);
                     float h = 0.13f * BC_FRAME_H * sizes[s] / 100.f;
                     CHECK(fabsf(l.cone_h - h) < 1e-3f);
                     CHECK(fabsf(l.cone_w - h * aspects[a]) < 1e-3f);
-                    CHECK(l.squash_max >= 1.f && l.squash_max <= 1.7f);
+                    CHECK(l.squash_max >= 1.f && l.squash_max <= (jellies[j] > 1.f ? 2.5f : 1.7f));
                     CHECK(l.spread >= 0.f && l.apex >= 0.f);
                     dance_t *d = dance_new(&l);
                     fit_ctx c = { 1e9, l.cone_h };
                     drive(d, bt, bp, 14, 9.0, fit_sample, &c);
                     if (c.worst < 0)
-                        printf("  dance %d aspect %.2f size %d intensity %.2f: margin %.2f\n",
-                               dn, aspects[a], sizes[s], intens[i], c.worst);
+                        printf("  jelly %.1f dance %d aspect %.2f size %d intensity %.2f: margin %.2f\n",
+                               jellies[j], dn, aspects[a], sizes[s], intens[i], c.worst);
                     CHECK(c.worst >= 0);
                     if (c.worst < worst_margin) worst_margin = c.worst;
                     dance_free(d);
@@ -150,7 +152,7 @@ static void test_layout_fit_extremes(void)
 
 static void test_dance_v_sequence(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     beats_regular(d, 7);
     const float ex[6] = { -1, 0, 1, 0, -1, 0 };
@@ -165,7 +167,7 @@ static void test_dance_v_sequence(void)
 
 static void test_dance_lands_on_beat(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     beats_regular(d, 7);
     const float ey[6] = { 1, 0, 1, 0, 1, 0 };
@@ -182,7 +184,7 @@ static void test_dance_lands_on_beat(void)
 
 static void test_dance_tilt(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     beats_regular(d, 7);
     dance_pose_t p = dance_pose(d, 0.075 + 0.2125);
@@ -216,7 +218,7 @@ static void squash_sample(double t, dance_pose_t p, void *v)
 
 static void test_dance_squash(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     double bt[7], bp[7];
     for (int k = 0; k < 7; k++) { bt[k] = 0.5 * k; bp[k] = 0.5; }
@@ -232,7 +234,7 @@ static void test_dance_squash(void)
 
 static void test_dance_rest(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     beats_regular(d, 1);                /* one hop to L, then rest: hop back to C */
     dance_pose_t p = {0};
@@ -273,7 +275,7 @@ static void test_dance_continuous(void)
         bp[k] = g < 0.25 ? 0.25 : g > 0.8 ? 0.8 : g;
     }
     for (int dn = 0; dn <= 1; dn++) {
-        dance_layout_t l = dance_layout(0.85f, 100, 1.f, dn);
+        dance_layout_t l = dance_layout(0.85f, 100, 1.f, dn, 1.f);
         dance_t *d = dance_new(&l);
         cont_ctx c = {0};
         drive(d, bt, bp, 7, 5.0, cont_sample, &c);
@@ -303,7 +305,7 @@ static double sample_jump(dance_t *d, double t0, double t1, dance_pose_t *last)
 
 static void test_dance_late_beat(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     /* 80 ms late, period 0.25, on the R -> C move */
     dance_t *d = dance_new(&l);
     beats_regular(d, 3);
@@ -326,7 +328,7 @@ static void test_dance_late_beat(void)
 
 static void test_dance_rest_before_pose(void)
 {
-    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
     dance_t *d = dance_new(&l);
     beats_regular(d, 1);
     sample_jump(d, 0, 0.8, NULL);     /* cone at L, rest (1.0) not reached yet */
@@ -340,6 +342,36 @@ static void test_dance_rest_before_pose(void)
     dance_free(d);
 }
 
+/* Squash range and how long the wobble lasts after the last landing (|s-1| > 2 %). */
+static void jelly_stats(float jelly, double *lo, double *hi, double *settle)
+{
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 0, jelly);
+    dance_t *d = dance_new(&l);
+    beats_regular(d, 4);                  /* last landing at 2.0 s */
+    *lo = 1e9; *hi = 0; *settle = 2.0;
+    for (double t = 0; t <= 4.0; t += DT) {
+        dance_pose_t p = dance_pose(d, t);
+        double s = p.h / l.cone_h;
+        if (s < *lo) *lo = s;
+        if (s > *hi) *hi = s;
+        if (t > 2.0 && fabs(s - 1) > 0.02) *settle = t;
+    }
+    dance_free(d);
+}
+
+static void test_dance_jelly(void)
+{
+    double lo0, hi0, st0, lo1, hi1, st1, lo3, hi3, st3;
+    jelly_stats(0.f, &lo0, &hi0, &st0);
+    jelly_stats(1.f, &lo1, &hi1, &st1);
+    jelly_stats(3.f, &lo3, &hi3, &st3);
+    printf("  jelly 0: squash %.2f..%.2f; 1: %.2f..%.2f, settles %.2f s; 3: %.2f..%.2f, settles %.2f s\n",
+           lo0, hi0, lo1, hi1, st1, lo3, hi3, st3);
+    CHECK(lo0 > 0.999 && hi0 < 1.001);              /* rigid */
+    CHECK(lo3 < lo1 - 0.1 && hi3 > hi1 + 0.1);      /* squishier */
+    CHECK(st3 > st1 + 0.3);                         /* wobbles longer */
+}
+
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
 
 int main(void)
@@ -348,6 +380,7 @@ int main(void)
     RUN(test_dance_off_in_place);
     RUN(test_layout_fit_extremes);
     RUN(test_dance_v_sequence);
+    RUN(test_dance_jelly);
     RUN(test_dance_lands_on_beat);
     RUN(test_dance_tilt);
     RUN(test_dance_squash);

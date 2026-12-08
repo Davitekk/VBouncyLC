@@ -33,18 +33,20 @@ static float ext_up(float H, float W, float s)   { return H * s + W / (2 * s) * 
 
 static float room_side(const dance_layout_t *l, float smax)
 {
-    float e = fmaxf(ext_side(l->cone_h, l->cone_w, SQUASH_MIN), ext_side(l->cone_h, l->cone_w, smax));
+    float e = fmaxf(ext_side(l->cone_h, l->cone_w, l->squash_min), ext_side(l->cone_h, l->cone_w, smax));
     return (l->cx - BC_MARGIN) - e;   /* frame is symmetric around cx */
 }
 
 static float room_up(const dance_layout_t *l, float smax)
 {
-    float e = fmaxf(ext_up(l->cone_h, l->cone_w, SQUASH_MIN), ext_up(l->cone_h, l->cone_w, smax));
+    float e = fmaxf(ext_up(l->cone_h, l->cone_w, l->squash_min), ext_up(l->cone_h, l->cone_w, smax));
     return (l->cy - l->rise - BC_MARGIN) - e;
 }
 
-dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dance)
+dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dance, float jelly)
 {
+    if (!(jelly >= 0.f)) jelly = 0.f;                              /* also catches NaN */
+    if (jelly > 4.f) jelly = 4.f;
     if (!(aspect > 0.1f && aspect < 10.f)) aspect = 1.f;          /* also catches NaN */
     if (size_pct < 50) size_pct = 50;
     if (size_pct > 200) size_pct = 200;
@@ -59,7 +61,9 @@ dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dan
     l.spread = dance ? 2.f * l.cone_w * intensity : 0.f;
     l.rise = dance ? 0.5f * l.cone_h : 0.f;
     l.apex = 0.8f * l.cone_h * intensity;
-    l.squash_max = SQUASH_TOP;
+    l.jelly = jelly;
+    l.squash_min = jelly > 1.f ? fmaxf(0.25f, SQUASH_MIN - 0.07f * (jelly - 1.f)) : SQUASH_MIN;
+    l.squash_max = jelly > 1.f ? fminf(2.5f, SQUASH_TOP + 0.3f * (jelly - 1.f)) : SQUASH_TOP;
 
     /* Fit guard, in order: spread, apex, then squash_max (not below 1).
      * The bottom edge is not checked: the lowest base is C at FRAME_H/2 + H/2 <= 0.63 FRAME_H,
@@ -200,9 +204,10 @@ static void spring_to(dance_t *d, double t)
     }
     while (d->now < t) {
         float dt = (float)(t - d->now < SPRING_DT ? t - d->now : SPRING_DT);
-        d->vsquash += (-SPRING * (d->squash - 1.f) - DAMPING * d->vsquash) * dt;
+        float damp = DAMPING / fmaxf(d->l.jelly, 1.f); /* jelly: a longer wobble */
+        d->vsquash += (-SPRING * (d->squash - 1.f) - damp * d->vsquash) * dt;
         d->squash += d->vsquash * dt;
-        if (d->squash < SQUASH_MIN) { d->squash = SQUASH_MIN; if (d->vsquash < 0) d->vsquash = 0; }
+        if (d->squash < d->l.squash_min) { d->squash = d->l.squash_min; if (d->vsquash < 0) d->vsquash = 0; }
         if (d->squash > d->l.squash_max) { d->squash = d->l.squash_max; if (d->vsquash > 0) d->vsquash = 0; }
         d->now += dt;
     }
@@ -230,10 +235,10 @@ static void advance(dance_t *d, double t)
         double at = te > d->now ? te : d->now;
         if (ev == 0) {
             d->q[0].airborne = 1;
-            d->vsquash += IMP_UP;
+            d->vsquash += IMP_UP * d->l.jelly;
         } else if (ev == 1) {
             d->spot = d->q[0].to;
-            d->vsquash += IMP_DOWN;
+            d->vsquash += IMP_DOWN * d->l.jelly;
             d->nq--;
             for (int i = 0; i < d->nq; i++) d->q[i] = d->q[i + 1];
         } else {

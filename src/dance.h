@@ -12,12 +12,18 @@ typedef struct {
     float cone_h, cone_w;        /* resting visible size, px */
     float cx, cy;                /* C: base centre, px (y down) */
     float spread, rise, apex;    /* after fit guard */
-    float squash_max;            /* after fit guard, <= 1.7, >= 1.0 */
+    float squash_max;            /* after fit guard, >= 1.0 (1.7 at jelly 1) */
+    float squash_min;            /* 0.45 at jelly <= 1, lower above */
+    float jelly;                 /* squash-spring amplifier, 0..4 */
 } dance_layout_t;
 /* aspect = W/H of the visible cone. dance == 0: spread = rise = 0 (every hop in place at C).
  * The fit guard keeps every pose within BC_MARGIN of the frame by shrinking spread,
  * then apex, then squash_max; it never changes cone_h/cone_w. */
-dance_layout_t dance_layout(float aspect /* W/H */, int size_pct, float intensity, int dance);
+/* jelly ("Jelly Physics Amplifier", 0..4, 1 = normal): scales the take-off and landing
+ * kicks of the squash spring, lowers its damping above 1 (longer wobble) and widens its
+ * range; 0 is a rigid cone. */
+dance_layout_t dance_layout(float aspect /* W/H */, int size_pct, float intensity, int dance,
+                            float jelly);
 
 typedef struct { float x, y, w, h, angle; } dance_pose_t; /* base centre px, drawn size px, radians: <0 leans left */
 typedef struct dance dance_t;     /* opaque */
