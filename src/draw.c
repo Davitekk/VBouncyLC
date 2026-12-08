@@ -34,7 +34,10 @@ void draw_shadow(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
             if (d >= 1.f)
                 continue;
             uint32_t *p = &fb[(unsigned)y * pitch + (unsigned)x];
-            *p = scale_rgb(*p, 1.f - opacity * (1.f - d));
+            float k = 1.f - opacity * (1.f - d);
+            if (!(k >= 0.f)) k = 0.f; /* also catches NaN */
+            if (k > 1.f) k = 1.f;
+            *p = scale_rgb(*p, k);
         }
     }
 }

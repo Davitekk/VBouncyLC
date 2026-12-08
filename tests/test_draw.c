@@ -105,6 +105,18 @@ static void test_shadow(void)
     puts("ok test_shadow");
 }
 
+static void test_shadow_opacity_clamped(void)
+{
+    reset(0x808080);
+    draw_shadow(fb, W, H, P, 32, 40, 20, 4, 5.0f);
+    CHECK(px(32, 40) == 0);
+    reset(0x808080);
+    draw_shadow(fb, W, H, P, 32, 40, 20, 4, -3.0f);
+    CHECK(px(32, 40) == 0x808080);
+    CHECK(guards_ok());
+    puts("ok test_shadow_opacity_clamped");
+}
+
 static void test_fallback_cone(void)
 {
     rgba_image_t img;
@@ -132,6 +144,7 @@ int main(void)
     test_blit_half_alpha();
     test_blit_clipped();
     test_shadow();
+    test_shadow_opacity_clamped();
     test_fallback_cone();
     return fails ? 1 : 0;
 }

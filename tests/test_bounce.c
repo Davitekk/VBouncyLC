@@ -85,6 +85,21 @@ static void test_beat_zero_frames(void)
     CHECK(beat_feed(&d, NULL, 0, 2) == 0);
 }
 
+static void test_beat_nan_recovers(void)
+{
+    unsigned frames;
+    float *buf = gen(44100, 2, 4, s_kick, &frames);
+    beat_detector_t d;
+    beat_init(&d, 44100);
+    float bad[2048];
+    for (int i = 0; i < 2048; i++) bad[i] = i == 100 ? NAN : 0.f;
+    CHECK(beat_feed(&d, bad, 1024, 2) == 0);
+    CHECK(isfinite(d.avg) && isfinite(d.lp));
+    int n = count_beats(&d, buf, frames, 2);
+    free(buf);
+    CHECK(n >= 7 && n <= 9);
+}
+
 static void test_phys_rest(void)
 {
     cone_phys_t p; phys_init(&p);
@@ -137,6 +152,7 @@ int main(void)
     RUN(test_beat_over_drone);
     RUN(test_beat_after_silence);
     RUN(test_beat_zero_frames);
+    RUN(test_beat_nan_recovers);
     RUN(test_phys_rest);
     RUN(test_phys_jump_and_land);
     RUN(test_phys_stronger_higher);

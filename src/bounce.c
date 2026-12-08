@@ -26,8 +26,14 @@ float beat_feed(beat_detector_t *d, const float *samples, unsigned frames, unsig
         lp += a * (s / (float)channels - lp);
         sum += lp * lp;
     }
-    d->lp = lp;
     float energy = sum / (float)frames;
+    if (!isfinite(energy)) {
+        /* One NaN/inf sample would otherwise poison lp/avg forever. */
+        d->lp = 0;
+        d->avg = 0;
+        return 0;
+    }
+    d->lp = lp;
 
     float dt = (float)frames / (float)d->rate;
     d->cooldown_s -= dt;
@@ -51,10 +57,22 @@ void phys_init(cone_phys_t *p)
     p->vsquash = 0;
 }
 
+/* Cartoon tuning: snappy gravity so a hop fits inside one beat at 120 BPM,
+ * a height cap so beats landing mid-air can't launch the cone off screen,
+ * and a soft, under-damped squash spring for exaggerated jiggle. */
+#define GRAVITY      8000.f  /* px/s^2 */
+#define MAX_HEIGHT    160.f  /* px; with the 260 px cone on a 430 px floor, keeps the tip on screen */
+#define SPRING        400.f
+#define DAMPING        10.f
+
 void phys_kick(cone_phys_t *p, float strength)
 {
-    p->vy = 500.f + 700.f * strength;
-    p->vsquash += 2.f * strength;
+    float v = 700.f + 350.f * strength;          /* strength 2: ~120 px up, 0.35 s airtime */
+    float room = MAX_HEIGHT - p->y;
+    float vcap = room > 0 ? sqrtf(2.f * GRAVITY * room) : 0.f;
+    if (v > vcap) v = vcap;
+    if (v > p->vy) p->vy = v;
+    p->vsquash += 6.f + 3.f * strength;          /* stretch tall on take-off */
 }
 
 void phys_step(cone_phys_t *p, float dt)
@@ -64,19 +82,19 @@ void phys_step(cone_phys_t *p, float dt)
 
     int airborne = p->y > 0 || p->vy > 0;
     if (airborne) {
-        p->vy -= 2500.f * dt;
+        p->vy -= GRAVITY * dt;
         p->y += p->vy * dt;
     }
     if (airborne && p->y <= 0) {
-        if (p->vy < 0) p->vsquash -= 4.f;
+        if (p->vy < 0) p->vsquash -= 8.f + 0.006f * -p->vy; /* splat on landing */
         p->vy = 0;
         p->y = 0;
     } else if (p->y > 1000.f) {
         p->y = 1000.f;
     }
 
-    p->vsquash += (-300.f * (p->squash - 1.f) - 12.f * p->vsquash) * dt;
+    p->vsquash += (-SPRING * (p->squash - 1.f) - DAMPING * p->vsquash) * dt;
     p->squash += p->vsquash * dt;
-    if (p->squash < 0.5f) p->squash = 0.5f;
-    if (p->squash > 1.6f) p->squash = 1.6f;
+    if (p->squash < 0.45f) p->squash = 0.45f;
+    if (p->squash > 1.7f) p->squash = 1.7f;
 }
