@@ -5,11 +5,12 @@ own traffic cone hops to the beat of whatever you are playing. Boing boing :3
 
 A small cone sits in the middle of a black screen. After a few seconds of
 music it locks onto the song's tempo and bounces in place on every beat. If
-you want more, turn on the dance: the cone then hops in a V, from the centre
-to the left, back through the centre and over to the right.
+you want more, turn on **V Bounce**: the cone then hops in a V, from the centre
+to the left, back through the centre and over to the right. It can also mix
+the two at random, wobble like jelly, and cycle through the rainbow.
 
 <p align="center"><img src="docs/bouncy-cone.gif" alt="VLC's cone hopping in a V to the beat, with motion blur" width="560"></p>
-<p align="center"><sub>Dance on, motion blur on, intensity 1.5, recorded from VLC.</sub></p>
+<p align="center"><sub>V Bounce on, motion blur on, intensity 1.5, recorded from VLC.</sub></p>
 
 ## Requirements
 
@@ -83,8 +84,12 @@ Visualizations → Bouncy Cone**:
 | --- | --- | --- |
 | Bounce intensity | 1.0 (0.25 to 10) | How high the cone hops and how wide it dances. The cone always stays in the picture, so past about 3 (at the default size) it is already hopping to the top |
 | Cone size (%) | 100 (50 to 200) | Cone size relative to VLC's own centred cone |
-| Dance left and right | off | Hop in a V between the centre and both sides instead of bouncing in place |
+| Jelly Physics Amplifier | 1.0 (0 to 4) | How squishy the cone is: 1 is normal, 0 is rigid, higher squashes and stretches more and wobbles longer after each landing |
+| V Bounce | off | Hop in a V between the centre and both sides instead of bouncing in place (called *Dance left and right* before 1.2) |
+| Mix bounce and V Bounce | off | Switch at random between bouncing in place and the V Bounce, every 4 beats |
 | Frame rate | 60 (24 to 120) | Frames per second. VLC 3 often cannot show more than about 60 and skips frames above that, so 60 with motion blur usually looks smoother |
+| RGB cone | off | Cycle the cone's colour through the rainbow |
+| RGB speed | 1.0 (0.1 to 10) | How fast the colours change: 1 goes round the rainbow every 4 seconds, 2 twice as fast |
 | Motion blur | off | Blur the cone along its motion, like a camera |
 | Motion blur strength | 1.0 (0.25 to 4) | Length of the blur trail: 1 is half a frame at 60 fps, 4 is two frames |
 | Tempo check interval (s) | 2 (0.1 to 60) | How often the song's tempo is checked again. Shorter follows tempo changes sooner, longer keeps the beat steadier. Each check looks at the last 10 s of music, so a new tempo still takes a few seconds to show |
@@ -104,6 +109,7 @@ Or from the command line:
 ```sh
 vlc --audio-visual=bouncycone --bouncycone-intensity=1.5 --bouncycone-size=150 song.mp3
 vlc --audio-visual=bouncycone --bouncycone-dance song.mp3
+vlc --audio-visual=bouncycone --bouncycone-mix --bouncycone-jelly=3 --bouncycone-rgb song.mp3
 ```
 
 Changes apply from the next track.

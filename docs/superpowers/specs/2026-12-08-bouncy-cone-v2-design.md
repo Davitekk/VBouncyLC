@@ -152,7 +152,11 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 |---|---|---|---|
 | `bouncycone-intensity` | Bounce intensity | 0.25–10 (was 2.0; raised at the user's request, the fit guard caps the hop at the frame top) | 1.0 |
 | `bouncycone-size` | Cone size (%) | 50–200 | 100 |
-| `bouncycone-dance` | Dance left and right | on/off | **off** |
+| `bouncycone-jelly` | Jelly Physics Amplifier | 0–4 (v1.2: scales the squash impulses, divides the damping, widens the squash limits) | 1.0 |
+| `bouncycone-dance` | V Bounce (was "Dance left and right" before v1.2) | on/off | **off** |
+| `bouncycone-mix` | Mix bounce and V Bounce (v1.2: each 4-beat loop is a V or in place at random; implies the V layout) | on/off | off |
+| `bouncycone-rgb` | RGB cone (v1.2: hue-rotation colour matrix applied in the blit) | on/off | off |
+| `bouncycone-rgb-speed` | RGB speed (turns per 4 s) | 0.1–10 | 1.0 |
 | `bouncycone-fps` | Frame rate | 24–120 | 60 |
 | `bouncycone-blur` | Motion blur | on/off | off |
 | `bouncycone-blur-strength` | Motion blur strength | 0.25–4 | 1.0 |
@@ -255,3 +259,15 @@ expected).
 - A phase fit with no grid to stay near (song start, after a seek) can tie between the beat
   and the half beat when the music has offbeat bass. When the half-beat grid fits the onsets
   within 80 %, the grid that lands on more bass energy (the kicks) wins.
+
+## v1.2 notes
+
+- **Tempo kept through quiet parts.** A confirmed tempo is no longer dropped after a run of
+  weak estimates (breakdowns, quiet outros); only an unconfirmed first estimate is. Before,
+  some songs stopped the cone for good mid-track.
+- **Jelly** scales the spring's impulses by `j`, divides its damping by `max(j, 1)`, and for
+  `j > 1` widens the squash limits (min `max(0.25, 0.45 − 0.07(j−1))`, max
+  `min(2.5, 1.7 + 0.3(j−1))`); the fit guard uses those limits, so the cone still stays in frame.
+- **Mix** draws one random bit per 4-beat loop (xorshift, seeded from the clock).
+- **RGB** rotates the hue with the CSS `hue-rotate` matrix (Rec. 709 luminance kept), applied to
+  the premultiplied colour and clamped so it stays valid.
