@@ -64,12 +64,18 @@ starts), user-chosen colours or background, and a manual BPM override.
 ### Tempo tracker (new, pure C, no VLC dependency, unit-tested)
 - **Onset envelope:** one value per analysis window (the v1 ~23 ms windows, ≈43 values/s).
   Each value is the positive part of the window-to-window increase in log bass energy
-  (half-wave-rectified flux). Keep the last 10 s in a ring buffer.
+  (half-wave-rectified flux); rises below 0.15 are ignored as wobble and rises above 2.5
+  are capped. Keep the last 10 s in a ring buffer.
 - **Estimate** (at 5 s, then every 10 s of audio):
   1. Autocorrelate the envelope over the lags that correspond to 60–180 BPM.
   2. Multiply by a gentle preference curve centred near 120 BPM, a log-Gaussian, so that
      double and half tempos lose ties.
   3. Refine the peak with parabolic interpolation, so the BPM is not limited to whole lags.
+  4. Confidence: the peak score over the envelope power. Noise, speech and random notes
+     score below ~0.55, beats 0.6–2. Taking a tempo needs 0.6 (retried every 1 s until
+     then) and a second estimate 1 s later of at least 0.6, otherwise it is dropped. Keeping
+     it needs 0.4; two estimates in a row below that drop it (no tempo, no beats), and a
+     confident estimate replaces a tempo whose last estimate fell below 0.4 straight away.
 - **Steadiness:**
   - A new estimate within ±4 % of the current one is blended in (70 % old, 30 % new).
   - A bigger change is accepted only if two consecutive estimates agree within ±4 %. Only then
@@ -79,8 +85,12 @@ starts), user-chosen colours or background, and a manual BPM override.
   - At each estimate, choose the grid offset that maximises the summed envelope at grid
     positions over the buffer.
   - Between estimates, when a v1-detected kick falls within ±15 % of a period from a predicted
-    beat, nudge the phase 20 % of the way toward the kick. This keeps it locked without
-    jitter.
+    beat, nudge the phase 20 % of the way toward the kick, and lengthen the period by 0.025
+    times the miss (within ±4 % of the last estimate), so a drifting live tempo is followed.
+    A kick on the half beat nudges toward the half beat.
+  - A refit keeps the phase within ±1/8 period of the current one unless another phase fits
+    1.3× better on two refits in a row that agree. Four kicks in a row off the grid (not
+    counting kicks near ¼, ½, ¾ of a period) trigger a refit on the last few periods.
 - **Silence:** if the bass energy stays below the v1 floor for more than 1 s, emit no beats.
   The cone returns to C and rests. The tempo is kept, so it resumes cleanly.
 - **Output:** "a beat happens at audio time t" events, plus the current period. All of this is
