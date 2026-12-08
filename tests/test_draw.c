@@ -214,12 +214,62 @@ static void test_downscale_box(void)
     CHECK(image_downscale_box(&img, 64) == 0);
     CHECK(img.w == 64 && img.h == 64);
     CHECK(img.px[32 * 64 + 10] == 0xFFFF0000u);
+    CHECK(img.px[32 * 64 + 50] == 0u);
     int fringe = 0;
     for (unsigned i = 0; i < img.w * img.h; i++)
         if ((img.px[i] >> 24) && ((img.px[i] >> 16) & 0xff) < 0xF0) fringe = 1;
     CHECK(!fringe);
     free(img.px);
     puts("ok test_downscale_box");
+}
+
+static void test_rot_edge_fade(void)
+{
+    uint32_t src[64];
+    for (int i = 0; i < 64; i++) src[i] = 0xFF00FF00;
+    rgba_image_t img = { 8, 8, src };
+    reset(0);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 40, 20, 20, 0.2618f);
+    int mid = 0;
+    for (unsigned y = 0; y < H; y++)
+        for (unsigned x = 0; x < W; x++) {
+            unsigned g = (px(x, y) >> 8) & 0xff;
+            if (g > 0 && g < 0xFF) mid++;
+        }
+    CHECK(mid >= 8);
+    CHECK(guards_ok());
+    puts("ok test_rot_edge_fade");
+}
+
+static void test_downscale_unaligned(void)
+{
+    rgba_image_t img = { 256, 256, malloc(256 * 256 * 4) };
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 256; x++)
+            img.px[y * 256 + x] = x < 129 ? 0xFFFF0000u : 0u;
+    CHECK(image_downscale_box(&img, 124) == 0);
+    CHECK(img.h == 124);
+    int fringe = 0, partial = 0;
+    for (unsigned i = 0; i < img.w * img.h; i++) {
+        uint32_t p = img.px[i];
+        if ((p >> 24) && ((p >> 16) & 0xff) < 0xF0) fringe = 1;
+        if ((p >> 24) && (p >> 24) < 0xFF) partial = 1;
+    }
+    CHECK(!fringe);
+    CHECK(partial);
+    free(img.px);
+    puts("ok test_downscale_unaligned");
+}
+
+static void test_downscale_noop(void)
+{
+    uint32_t src[16];
+    for (int i = 0; i < 16; i++) src[i] = 0xFF000000u | (uint32_t)i;
+    rgba_image_t img = { 4, 4, src };
+    CHECK(image_downscale_box(&img, 4) == 0);
+    CHECK(image_downscale_box(&img, 9) == 0);
+    CHECK(img.w == 4 && img.h == 4 && img.px == src && src[5] == 0xFF000005u);
+    puts("ok test_downscale_noop");
 }
 
 int main(void)
@@ -238,5 +288,8 @@ int main(void)
     test_rot_clipped();
     test_crop_alpha();
     test_downscale_box();
+    test_rot_edge_fade();
+    test_downscale_unaligned();
+    test_downscale_noop();
     return fails ? 1 : 0;
 }

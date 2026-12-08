@@ -107,16 +107,17 @@ void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
                        const rgba_image_t *img, float bx, float by, float dw, float dh, float angle)
 {
     if (!fb || !img || !img->px || !img->w || !img->h || !w || !h) return;
-    if (!(dw > 0.f && dh > 0.f) || !isfinite(dw) || !isfinite(dh)) return;
+    if (!(dw >= 1e-3f && dh >= 1e-3f) || !isfinite(dw) || !isfinite(dh)) return;
     if (!isfinite(bx) || !isfinite(by) || !isfinite(angle)) return;
     if (fabsf(bx) > 1e6f || fabsf(by) > 1e6f || dw > 1e6f || dh > 1e6f) return;
 
     float s = sinf(angle), c = cosf(angle);
     /* image right = (c, s); image up = (s, -c) in frame coordinates */
     float hw = dw * 0.5f;
+    const float m = 0.5f;             /* edge fade: 1 px, centred on the rect edge */
     float xs[4], ys[4];
     for (int i = 0; i < 4; i++) {
-        float lx = (i & 1) ? hw : -hw, ly = (i & 2) ? dh : 0.f;
+        float lx = (i & 1) ? hw + m : -hw - m, ly = (i & 2) ? dh + m : -m;
         xs[i] = bx + lx * c + ly * s;
         ys[i] = by + lx * s - ly * c;
     }
@@ -140,7 +141,9 @@ void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
             float dx = (float)x + 0.5f - bx, dy = (float)y + 0.5f - by;
             float lx = dx * c + dy * s;
             float ly = dx * s - dy * c;
-            if (lx < -hw || lx > hw || ly < 0.f || ly > dh) continue;
+            float cov;
+            if (!(lx >= -hw - m && lx <= hw + m && ly >= -m && ly <= dh + m)) continue;
+            cov = fminf(lx + hw + m, 1.f) * fminf(hw - lx + m, 1.f) * fminf(ly + m, 1.f) * fminf(dh - ly + m, 1.f);
             /* texel-centre coordinates */
             float u = (lx + hw) * ku - 0.5f, v = (dh - ly) * kv - 0.5f;
             int u0 = (int)floorf(u), v0 = (int)floorf(v);
@@ -152,7 +155,7 @@ void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
                 ty = ty < 0 ? 0 : ty >= ih ? ih - 1 : ty;
                 float wt = ((j & 1) ? fu : 1.f - fu) * ((j & 2) ? fv : 1.f - fv);
                 uint32_t p = img->px[(size_t)ty * img->w + tx];
-                float pa = (float)(p >> 24) * wt;
+                float pa = (float)(p >> 24) * wt * cov;
                 a += pa;
                 r += pa * (float)((p >> 16) & 0xff);
                 g += pa * (float)((p >> 8) & 0xff);
