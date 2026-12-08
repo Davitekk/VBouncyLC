@@ -29,6 +29,10 @@
 #include "draw.h"
 #include "tempo.h"
 
+#ifdef _WIN32
+# include <windows.h>
+# define BC_ICON_URL "vlc.exe" /* only for messages: read from its icon resource */
+#endif
 #ifndef BC_ICON_URL
 # define BC_ICON_URL "file:///usr/share/icons/hicolor/256x256/apps/vlc.png"
 #endif
@@ -97,6 +101,84 @@ struct filter_sys_t {
     atomic_bool     seeked;      /* set by Flush, taken by the worker */
 };
 
+#ifdef _WIN32
+/* Windows VLC installs no cone PNG, but vlc.exe's icon holds a 256 px PNG of
+ * it. Returns those bytes in a block, or NULL. */
+#pragma pack(push, 2)
+typedef struct { BYTE w, h, colors, reserved; WORD planes, bpp; DWORD size; WORD id; } grp_entry_t;
+typedef struct { WORD reserved, type, count; grp_entry_t e[1]; } grp_dir_t;
+#pragma pack(pop)
+
+static BOOL CALLBACK first_group(HMODULE m, LPCWSTR type, LPWSTR name, LONG_PTR out)
+{
+    (void)m; (void)type;
+    *(LPWSTR *)out = name; /* an integer id or a string owned by the module */
+    return FALSE;
+}
+
+static block_t *icon_png_from(HMODULE m)
+{
+    LPWSTR name = NULL;
+    EnumResourceNamesW(m, MAKEINTRESOURCEW(14) /* RT_GROUP_ICON */, first_group, (LONG_PTR)&name);
+    if (!name)
+        return NULL;
+    HRSRC hg = FindResourceW(m, name, MAKEINTRESOURCEW(14));
+    const grp_dir_t *g = hg ? LockResource(LoadResource(m, hg)) : NULL;
+    if (!g || SizeofResource(m, hg) < 6 + 14u * g->count)
+        return NULL;
+    int best = -1;
+    unsigned best_w = 0;
+    for (int i = 0; i < g->count; i++) {
+        unsigned w = g->e[i].w ? g->e[i].w : 256;
+        if (w > best_w) { best_w = w; best = i; }
+    }
+    if (best < 0)
+        return NULL;
+    HRSRC hi = FindResourceW(m, MAKEINTRESOURCEW(g->e[best].id), MAKEINTRESOURCEW(3) /* RT_ICON */);
+    const uint8_t *data = hi ? LockResource(LoadResource(m, hi)) : NULL;
+    DWORD size = hi ? SizeofResource(m, hi) : 0;
+    static const uint8_t sig[8] = { 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+    if (!data || size < 8 || memcmp(data, sig, 8) != 0)
+        return NULL; /* an old-style bitmap icon: not handled */
+    block_t *b = block_Alloc(size);
+    if (b)
+        memcpy(b->p_buffer, data, size);
+    return b;
+}
+
+static block_t *vlc_icon_png(void)
+{
+    /* The running program is normally vlc.exe ... */
+    block_t *b = icon_png_from(GetModuleHandleW(NULL));
+    if (b)
+        return b;
+    /* ... otherwise look for vlc.exe two folders above this plugin
+     * (<VLC>\plugins\visualization\libbouncycone_plugin.dll). */
+    HMODULE self;
+    WCHAR path[MAX_PATH + 16];
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS
+                            | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            (LPCWSTR)vlc_icon_png, &self))
+        return NULL;
+    DWORD n = GetModuleFileNameW(self, path, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return NULL;
+    for (int up = 0; up < 3; up++) {
+        WCHAR *slash = wcsrchr(path, L'\\');
+        if (!slash)
+            return NULL;
+        *slash = 0;
+    }
+    wcscat(path, L"\\vlc.exe");
+    HMODULE exe = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!exe)
+        return NULL;
+    b = icon_png_from(exe);
+    FreeLibrary(exe);
+    return b;
+}
+#endif
+
 static int load_icon(filter_t *p_filter, rgba_image_t *img)
 {
     image_handler_t *ih = image_HandlerCreate(p_filter);
@@ -106,7 +188,16 @@ static int load_icon(filter_t *p_filter, rgba_image_t *img)
     video_format_t fmt_in, fmt_out;
     video_format_Init(&fmt_in, 0);
     video_format_Init(&fmt_out, VLC_CODEC_RGBA);
+#ifdef _WIN32
+    picture_t *pic = NULL;
+    block_t *png = vlc_icon_png();
+    if (png) {
+        fmt_in.i_chroma = VLC_CODEC_PNG;
+        pic = image_Read(ih, png, &fmt_in, &fmt_out); /* takes the block */
+    }
+#else
     picture_t *pic = image_ReadUrl(ih, BC_ICON_URL, &fmt_in, &fmt_out);
+#endif
     video_format_Clean(&fmt_in);
 
     int ret = -1;

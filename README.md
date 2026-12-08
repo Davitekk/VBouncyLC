@@ -14,17 +14,39 @@ to the left, back through the centre and over to the right.
 
 ## Requirements
 
-- VLC **3.x** (not VLC 4), installed from your distribution's packages
-  (pacman, apt, dnf, ...). The Snap and Flatpak builds of VLC are sandboxed
-  and won't load plugins from your system.
-- Linux only for now (Windows is planned)
+- VLC **3.x** (not VLC 4: VLC plugins only load in the VLC version they were
+  built for).
+- **Linux:** VLC installed from your distribution's packages (pacman, apt, dnf,
+  ...). The Snap and Flatpak builds of VLC are sandboxed and won't load plugins
+  from your system.
+- **Windows:** 64-bit VLC 3 (the default download), Windows 10 or 11 (Windows
+  7/8 work with the Universal C Runtime update installed).
 
-Build dependencies:
+Build dependencies (Linux):
 
 - Arch: `vlc`
 - Debian/Ubuntu: `libvlccore-dev libvlc-dev build-essential pkg-config`
 
-## Install
+## Install on Windows
+
+1. Download `libbouncycone_plugin.dll` from the
+   [latest release](../../releases/latest).
+2. Copy it into VLC's `plugins\visualization` folder, usually
+   `C:\Program Files\VideoLAN\VLC\plugins\visualization` (Windows will ask for
+   administrator permission).
+3. Refresh VLC's plugin list: open a Command Prompt **as administrator** and run
+
+   ```bat
+   "C:\Program Files\VideoLAN\VLC\vlc-cache-gen.exe" "C:\Program Files\VideoLAN\VLC\plugins"
+   ```
+
+4. Turn it on as described below.
+
+To build the DLL yourself, cross-compile it on Linux with MinGW-w64
+(`mingw-w64-gcc` on Arch, `gcc-mingw-w64-x86-64` on Debian/Ubuntu) and the VLC
+plugin headers: `make windows` writes `build/win/libbouncycone_plugin.dll`.
+
+## Install on Linux
 
 ```sh
 make && sudo make install
@@ -67,6 +89,15 @@ Visualizations → Bouncy Cone**:
 | Motion blur | off | Blur the cone along its motion, like a camera |
 | Motion blur strength | 1.0 (0.25 to 4) | Length of the blur trail: 1 is half a frame at 60 fps, 4 is two frames |
 
+> **About high frame rates:** setting the frame rate above 60 usually does **not** give you
+> that many frames on screen. VLC 3 shows a new picture only once the previous one has
+> finished drawing (copying the big picture to the graphics card and waiting for the
+> screen to refresh), plus a few milliseconds of safety margin. At 120 fps each frame gets
+> about 8 ms, which is often not enough, so VLC quietly skips frames and the bounce can look
+> *choppier* than at 60 (on a 180 Hz screen, 180 fps looked like about 40). The plugin
+> can't change how VLC shows pictures. For the smoothest result use **60 fps with Motion
+> blur on**.
+
 Or from the command line:
 
 ```sh
@@ -83,9 +114,9 @@ themselves to it. The preferences route above is the way in.
 
 ## About the cone
 
-The cone is VLC's real icon, read at runtime from your own VLC install
-(`/usr/share/icons/hicolor/256x256/apps/vlc.png`). Nothing from VideoLAN ships
-in this repository. If the icon is missing, a drawn fallback cone appears
+The cone is VLC's real icon, read at runtime from your own VLC install: on
+Linux `/usr/share/icons/hicolor/256x256/apps/vlc.png`, on Windows the icon
+inside `vlc.exe`. Nothing from VideoLAN ships in this repository. If the icon is missing, a drawn fallback cone appears
 instead.
 
 ## Licence

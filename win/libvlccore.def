@@ -1,0 +1,24 @@
+; Functions the plugin imports from libvlccore.dll (VLC 3). The Windows build
+; makes its import library from this list, so it needs no VLC SDK download.
+LIBRARY libvlccore.dll
+EXPORTS
+    aout_filter_RequestVout
+    aout_FormatPrepare
+    block_Alloc
+    block_FifoEmpty
+    block_FifoGet
+    block_FifoNew
+    block_FifoPut
+    block_FifoRelease
+    image_HandlerCreate
+    image_HandlerDelete
+    picture_Release
+    var_Inherit
+    vlc_cancel
+    vlc_clone
+    vlc_join
+    vlc_Log
+    vlc_restorecancel
+    vlc_savecancel
+    vout_GetPicture
+    vout_PutPicture

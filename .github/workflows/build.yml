@@ -29,3 +29,26 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: build/libbouncycone_plugin.so
+
+  windows:
+    # Cross-compiled on Linux with MinGW-w64 against the same VLC 3 plugin headers.
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvlccore-dev pkg-config gcc-mingw-w64-x86-64 binutils-mingw-w64-x86-64
+      - name: Build
+        run: make windows
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libbouncycone_plugin-win64
+          path: build/win/libbouncycone_plugin.dll
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/win/libbouncycone_plugin.dll
