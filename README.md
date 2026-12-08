@@ -9,8 +9,8 @@ music it locks onto the song's tempo and bounces in place on every beat. If
 you want more, turn on the dance: the cone then hops in a V, from the centre
 to the left, back through the centre and over to the right.
 
-<!-- TODO: add docs/bouncy-cone.gif and show it here:
-![Bouncy Cone](docs/bouncy-cone.gif) -->
+<p align="center"><img src="docs/bouncy-cone.gif" alt="VLC's cone hopping in a V to the beat, with motion blur" width="560"></p>
+<p align="center"><sub>Dance on, motion blur on, intensity 1.5, recorded from VLC.</sub></p>
 
 ## Requirements
 
@@ -116,7 +116,9 @@ themselves to it. The preferences route above is the way in.
 
 The cone is VLC's real icon, read at runtime from your own VLC install: on
 Linux `/usr/share/icons/hicolor/256x256/apps/vlc.png`, on Windows the icon
-inside `vlc.exe`. Nothing from VideoLAN ships in this repository. If the icon is missing, a drawn fallback cone appears
+inside `vlc.exe`. The plugin itself ships no VideoLAN artwork; the demo GIF
+above is a recording of it running. The VLC cone logo is a trademark of
+VideoLAN, which allows its normal use with open-source software. If the icon is missing, a drawn fallback cone appears
 instead.
 
 ## Licence
