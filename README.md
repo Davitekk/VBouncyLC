@@ -114,6 +114,17 @@ vlc --audio-visual=bouncycone --bouncycone-mix --bouncycone-jelly=3 --bouncycone
 
 Changes apply from the next track.
 
+## About the cone
+
+The cone is VLC's real icon, read at runtime from your own VLC install: on
+Linux `/usr/share/icons/hicolor/256x256/apps/vlc.png`, on Windows the icon
+inside `vlc.exe`. The plugin itself ships no VideoLAN artwork; the demo GIF
+above is a recording of it running. The VLC cone logo is a trademark of
+VideoLAN, which allows its normal use with open-source software. If the icon is missing, a drawn fallback cone appears
+instead.
+
+## FAQ
+
 ### VLC jumps in front of other windows when the next song starts
 
 That's a VLC setting, not the plugin: VLC brings its window to the front whenever
@@ -125,16 +136,29 @@ Never**, then **Save**. Or from the command line: `--qt-auto-raise=0`.
 ### Why isn't it in Audio → Visualizations?
 
 VLC 3 hard-codes that menu in its core, so third-party plugins can't add
-themselves to it. The preferences route above is the way in.
+themselves to it. Use the preference in [Turn it on](#turn-it-on) instead.
 
-## About the cone
+### Bouncy Cone isn't in the list of visualizations
 
-The cone is VLC's real icon, read at runtime from your own VLC install: on
-Linux `/usr/share/icons/hicolor/256x256/apps/vlc.png`, on Windows the icon
-inside `vlc.exe`. The plugin itself ships no VideoLAN artwork; the demo GIF
-above is a recording of it running. The VLC cone logo is a trademark of
-VideoLAN, which allows its normal use with open-source software. If the icon is missing, a drawn fallback cone appears
-instead.
+Check that you have VLC **3.x** (Help → About), that the file is in
+`plugins/visualization`, and that you ran `vlc-cache-gen` afterwards. On
+Windows, make sure your VLC is 64-bit.
+
+### The cone doesn't bounce
+
+It waits for a steady beat. Speech, quiet intros and music without drums leave
+it resting, on purpose. Once it has found a song's tempo it keeps it, even
+through quiet parts.
+
+### Does it work with VLC 4?
+
+No. VLC plugins only load in the VLC version they were built for, and this one
+is built for VLC 3.
+
+### I see a plain orange cone instead of VLC's cone
+
+The plugin couldn't find VLC's icon (see [About the cone](#about-the-cone)), so
+it drew its own cone.
 
 ## Licence
 
