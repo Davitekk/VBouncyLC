@@ -7,7 +7,9 @@
 
 #define TEMPO_BUF_S     10.0   /* s of onset envelope kept */
 #define TEMPO_FIRST_S    5.0   /* first estimate after this much audio */
-#define TEMPO_EVERY_S   10.0   /* then one estimate per this much audio */
+#define TEMPO_EVERY_S    2.0   /* then one tempo estimate per this much audio ... */
+#define PHASE_EVERY_S   10.0   /* ... but a full-buffer phase refit only this often: the
+                                  buffer must mostly hold the current phase to judge it */
 #define TEMPO_RETRY_S    1.0   /* until the first estimate succeeds, retry this often */
 #define TEMPO_MIN_SPAN_S 3.5   /* onsets must span this much audio to estimate */
 #define TEMPO_MIN_BPM   60.f
@@ -22,7 +24,7 @@
 #define TEMPO_FLUX_MAX   2.5f  /* ... and above this are capped (sound after silence) */
 #define TEMPO_CONF_LOCK  0.6f  /* periodicity score / envelope power to take a tempo ... */
 #define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
-#define TEMPO_MAX_MISSES 2     /* this many estimates in a row below KEEP: no tempo */
+#define TEMPO_MAX_MISSES 5     /* this many estimates in a row below KEEP (~10 s): no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
 #define NUDGE_FREQ       0.025 /* ... and lengthens the period by this times the miss */
@@ -69,6 +71,7 @@ struct tempo {
     int    have_cand;   /* the last refit preferred another phase ... */
     double cand;        /* ... this far (in periods, [0, 1)) after the grid */
     double relock_at;   /* after a seek: refit the phase at this audio time, 0 if none */
+    double next_phase;  /* audio time of the next full-buffer phase refit */
 };
 
 /* The flux of an onset lands in the window that ends after it, on average
@@ -429,7 +432,10 @@ static void estimate(tempo_t *t, double now_s)
 
     t->est_bpm = t->bpm;
     t->period = 60.0 / t->bpm;
-    lock_phase(t, n, n, now_s);
+    if (!t->have_grid || now_s >= t->next_phase) {
+        lock_phase(t, n, n, now_s);
+        t->next_phase = now_s + PHASE_EVERY_S;
+    }
     t->off_kicks = 0;
 }
 
@@ -463,6 +469,7 @@ static void nudge(tempo_t *t, double now_s)
         int n = unroll(t);
         lock_phase(t, n, (int)((RELOCK_KICKS - 0.5) * t->period / t->ws), now_s);
         t->off_kicks = 0;
+        t->next_phase = now_s + PHASE_EVERY_S;
     }
 }
 

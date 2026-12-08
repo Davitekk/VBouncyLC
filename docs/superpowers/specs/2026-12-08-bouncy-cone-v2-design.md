@@ -11,7 +11,7 @@ dance in a **V pattern** between the centre and the two sides, and to have a set
 
 ## Goals
 1. **Tempo-locked hops.** Measure the song's BPM, hop exactly on that steady beat, and
-   re-check the tempo every 10 s of audio so it adapts without jitter.
+   re-check the tempo every 2 s of audio (first built at 10 s; the user asked for faster) so it adapts without jitter.
 2. **Size and place by default.** At default settings the resting cone matches VLC's idle cone
    in the user's screenshot: centred in the picture, about **13 % of the picture height**, on
    a **black** background.
@@ -43,7 +43,7 @@ starts), user-chosen colours or background, and a manual BPM override.
 
 ## Decided with the user
 - **Tempo** comes from approach A. The first estimate is made after **5 s** of audio, then it
-  is re-estimated **every 10 s**. Until the first estimate exists, the v1 beat detector drives
+  is re-estimated **every 2 s** (was 10 s; the full phase refit stays at 10 s, see Estimate). Until the first estimate exists, the v1 beat detector drives
   the hops.
 - **V-dance loop**, one move per beat. Spots: **C** is the centre and resting place. **L** and
   **R** are side spots placed a little higher than C, so the path makes a V.
@@ -67,7 +67,7 @@ starts), user-chosen colours or background, and a manual BPM override.
   Each value is the positive part of the window-to-window increase in log bass energy
   (half-wave-rectified flux); rises below 0.15 are ignored as wobble and rises above 2.5
   are capped. Keep the last 10 s in a ring buffer.
-- **Estimate** (at 5 s, then every 10 s of audio):
+- **Estimate** (at 5 s, then every 2 s of audio; the full-buffer phase refit runs only every 10 s, or 10 s after a kick relock, because the 10 s buffer must mostly hold the current phase to judge it; a tempo is dropped after 5 weak estimates in a row, ~10 s):
   1. Autocorrelate the envelope over the lags that correspond to 60–180 BPM.
   2. Multiply by a gentle preference curve centred near 120 BPM, a log-Gaussian, so that
      double and half tempos lose ties.
