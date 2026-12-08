@@ -26,7 +26,6 @@
 #define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
 #define SONG_BIN      0.25f  /* whole-song mode: tempo tally in steps of this many BPM */
 #define SONG_BINS     481    /* 60..180 BPM */
-#define TEMPO_DROP_S    10.0   /* weak estimates in a row for about this long (at least 2): no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
 #define NUDGE_FREQ       0.025 /* ... and lengthens the period by this times the miss */
@@ -61,7 +60,6 @@ struct tempo {
     double sound_start; /* now_s when sound last started after TEMPO_REWARM_S of silence */
     double next_est;    /* audio time of the next estimate */
     double every;       /* s between estimates once a tempo is held */
-    int    max_misses;  /* weak estimates in a row that drop the tempo */
     float  bpm;         /* live tempo, 60 / period; 0 if no tempo */
     float  est_bpm;     /* tempo set by the last estimate; nudges stay within +-4 % */
     float  pending;     /* an unconfirmed big change, 0 if none */
@@ -120,8 +118,6 @@ void tempo_set_interval(tempo_t *t, double every_s)
     if (!(every_s >= 0.1)) every_s = 0.1; /* also catches NaN */
     if (every_s > 60) every_s = 60;
     t->every = every_s;
-    t->max_misses = (int)ceil(TEMPO_DROP_S / every_s - 1e-9);
-    if (t->max_misses < 2) t->max_misses = 2;
 }
 
 tempo_t *tempo_new(float window_s)
@@ -435,13 +431,17 @@ static void estimate(tempo_t *t, double now_s)
     float est = estimate_bpm(t, x, n, &conf);
     if (!(est > 0))
         return;
-    /* No clear beat. Without a tempo the estimate is simply retried; a tempo
-     * that keeps failing (the music became speech, noise...) is dropped. */
+    /* No clear beat. Without a tempo the estimate is simply retried. A
+     * confirmed tempo is kept through weak stretches (breakdowns, quiet
+     * outros): dropping it there stopped the cone for the rest of the song,
+     * as getting a tempo back takes a clear beat. Silence still stops the
+     * beats, and a confident different tempo replaces it at once. */
     if (t->bpm == 0 && !(conf >= TEMPO_CONF_LOCK))
         return;
     /* A tempo just taken must be confirmed by a second confident estimate. */
     if (!(conf >= (t->fresh ? TEMPO_CONF_LOCK : TEMPO_CONF_KEEP))) {
-        if (t->fresh || ++t->misses >= t->max_misses) {
+        t->misses++;
+        if (t->fresh) {             /* not confirmed: it was a fluke */
             t->bpm = t->est_bpm = 0;
             t->nolock_s = TEMPO_WARMUP_S; /* the beat went away: no warm-up */
             t->period = 0;

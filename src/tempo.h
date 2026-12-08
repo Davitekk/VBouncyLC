@@ -11,8 +11,7 @@ tempo_t *tempo_new(float window_s);      /* window_s = detector window duration 
                                             5..100 ms; NULL if out of range or no memory */
 void     tempo_free(tempo_t *t);
 /* Seconds of audio between tempo estimates once a tempo is held, 0.1..60
-   (clamped; default 2). A tempo is dropped after weak estimates in a row for
-   about 10 s (at least 2 of them). Call before the first tempo_push. */
+   (clamped; default 2). Call before the first tempo_push. */
 void     tempo_set_interval(tempo_t *t, double every_s);
 /* Whole-song mode (off by default): instead of the latest estimate, use the
    tempo the song has had most often so far, counted over every confident
@@ -27,12 +26,13 @@ int      tempo_push(tempo_t *t, float energy, int kick, double now_s, double *be
 void     tempo_seek(tempo_t *t);
 float    tempo_bpm(const tempo_t *t);    /* current grid tempo; 0 while there is none
                                             (before the first confident estimate, or
-                                            after the beat is lost) */
+                                            when a first estimate is not confirmed).
+                                            A confirmed tempo is kept for the track */
 /* 1 while there is no tempo yet but the tracker is still trying for its first
    one: less than 10 s of audio since the sound (above the detector floor)
    started, or started again after 2 s of silence. 0 once a tempo is found, and
-   when the tracker gave up (sound without a steady beat: speech, noise) or
-   dropped a tempo. Callers may hop on raw detector kicks only while it is 1. */
+   when the tracker gave up (sound without a steady beat: speech, noise).
+   Callers may hop on raw detector kicks only while it is 1. */
 int      tempo_warming_up(const tempo_t *t);
 
 #endif

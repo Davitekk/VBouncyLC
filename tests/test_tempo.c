@@ -805,6 +805,34 @@ static void test_tempo_song_mode(void)
     CHECK(fabs(bpm_at(44) - 100) <= 2);
 }
 
+/* Kicks, then 18 s of loud sound without a beat (a breakdown, a soft outro),
+ * then kicks again: the tempo is kept and the cone keeps hopping through it.
+ * It used to be dropped after ~10 s, stopping the cone for good. */
+static float s_breakdown(double t)
+{
+    if (t < 30) return kick_wave(fmod(t, 0.5));
+    if (t < 48) return s_brown(t);
+    return kick_wave(fmod(t, 0.5));
+}
+static void test_tempo_keeps_through_breakdown(void)
+{
+    s_brown(0);
+    drive(44100, 2, 60, s_breakdown, 1024);
+    float lo = 1e9f;
+    for (int i = 0; i < npush; i++)
+        if (push_t[i] > 6 && push_bpm[i] < lo) lo = push_bpm[i];
+    int in_break = 0;
+    for (int i = 0; i < nbeats; i++)
+        if (beats[i] > 31 && beats[i] < 48) in_break++;
+    int n;
+    double e = phase_err(52, 0, 0.5, &n);
+    printf("  lowest bpm after 6 s %.2f, %d beats in the breakdown, %d after 52 s, worst %.1f ms\n",
+           lo, in_break, n, e * 1000);
+    CHECK(lo >= 115);
+    CHECK(in_break >= 30);
+    CHECK(n >= 15 && e <= 0.030);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -833,6 +861,7 @@ int main(void)
     RUN(test_tempo_seek);
     RUN(test_tempo_interval);
     RUN(test_tempo_song_mode);
+    RUN(test_tempo_keeps_through_breakdown);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }
