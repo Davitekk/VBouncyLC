@@ -14,6 +14,9 @@ void     tempo_free(tempo_t *t);
    Returns 1 and sets *beat_t if a grid beat falls in (prev now_s, now_s].
    now_s must not decrease between calls. */
 int      tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t);
+/* The audio jumped (a seek). Keeps the tempo but drops the beat phase and
+   the onset history, and refits the phase on the next few seconds of audio. */
+void     tempo_seek(tempo_t *t);
 float    tempo_bpm(const tempo_t *t);    /* current grid tempo; 0 while there is none
                                             (before the first confident estimate, or
                                             after the beat is lost) */

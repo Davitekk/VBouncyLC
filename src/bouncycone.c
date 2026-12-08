@@ -20,6 +20,7 @@
 #include <vlc_url.h>
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -74,6 +75,7 @@ struct filter_sys_t {
     unsigned        rate;
     uint64_t        audio_pos;   /* audio frames processed */
     uint64_t        next_vframe; /* index of the next video frame to draw */
+    atomic_bool     seeked;      /* set by Flush, taken by the worker */
 };
 
 static int load_icon(filter_t *p_filter, rgba_image_t *img)
@@ -177,6 +179,8 @@ static void *Thread(void *data)
     for (;;) {
         block_t *block = block_FifoGet(sys->fifo); /* cancellation point */
         int canc = vlc_savecancel();
+        if (atomic_exchange(&sys->seeked, false))
+            tempo_seek(sys->tempo); /* keep the tempo, find the beat again */
 
         /* Video frames are paced by audio time: frame k is drawn once
          * k/30 s of audio has gone through, whatever the sample rate or
@@ -223,10 +227,12 @@ static block_t *DoWork(filter_t *p_filter, block_t *in)
     return in;
 }
 
-/* After a seek, drop blocks still queued with pre-seek dates. */
+/* After a seek, drop blocks still queued with pre-seek dates and tell the
+ * worker the beat phase is gone. */
 static void Flush(filter_t *p_filter)
 {
     block_FifoEmpty(p_filter->p_sys->fifo);
+    atomic_store(&p_filter->p_sys->seeked, true);
 }
 
 static int Open(vlc_object_t *obj)

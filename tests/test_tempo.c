@@ -66,6 +66,18 @@ static float s_offbeat_bass(double t)
     if (off >= 0 && off < 0.08) v += 0.6 * sin(TAU * 80 * off) * exp(-30 * off);
     return v;
 }
+/* A seek at 15 s to a spot g_seek_off s into the beat; s_seek_bass adds
+ * offbeat bass. */
+static double g_seek_off;
+static float s_seek(double t)
+{
+    return t < 15 ? kick_wave(fmod(t, 0.5)) : kick_wave(fmod(t - 15 - g_seek_off + 1, 0.5));
+}
+static float s_seek_bass(double t)
+{
+    return t < 15 ? s_offbeat_bass(t) : s_offbeat_bass(t - 15 - g_seek_off + 1);
+}
+
 
 /* 6 s of hi-hats only, then 120 BPM kicks. */
 static float s_late_bass(double t)
@@ -188,6 +200,7 @@ static int    nbeats;
 /* Feed secs of sig through beat_feed and tempo_push the way the VLC glue
  * does: caller blocks of blk frames (0: random 64..4096, seeded), cut into
  * chunks of at most d.window frames and at 30 fps video-frame boundaries. */
+static double g_seek_at = -1; /* drive() calls tempo_seek at this audio time */
 static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned blk)
 {
     beat_detector_t d;
@@ -220,6 +233,10 @@ static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned 
             CHECK(d.windows - before <= 1);
             if (d.windows != before) {
                 double now = d.windows * ws, bt = -1;
+                if (g_seek_at >= 0 && now >= g_seek_at) {
+                    tempo_seek(t);
+                    g_seek_at = -1;
+                }
                 if (tempo_push(t, d.last_energy, d.last_kick, now, &bt)) {
                     CHECK(bt > now - ws - 1e-9 && bt <= now + 1e-9);
                     if (nbeats < MAX_BEATS) {
@@ -681,6 +698,29 @@ static void test_tempo_warmup_after_silence(void)
     CHECK(fabs(bpm_at(35) - 120) <= 1.5);
 }
 
+/* After a seek the beat comes back within 3 s wherever it lands in the beat,
+ * the tempo is kept throughout, and offbeat bass does not win the refit. */
+static void test_tempo_seek(void)
+{
+    sig_fn sigs[] = { s_seek, s_seek_bass };
+    for (int k = 0; k < 2; k++)
+        for (int i = 1; i <= 19; i += 2) {
+            g_seek_off = 0.5 * i / 20;
+            g_seek_at = 15;
+            drive(44100, 2, 30, sigs[k], 1024);
+            int n;
+            double e = phase_err(18, 15 + g_seek_off, 0.5, &n);
+            float lo = 1e9f;
+            for (int j = 0; j < npush; j++)
+                if (push_t[j] > 8 && push_bpm[j] < lo) lo = push_bpm[j];
+            printf("  %s offset %.3f: %d beats after 18 s, worst %.1f ms, min bpm %.1f\n",
+                   k ? "bass" : "kick", g_seek_off, n, e * 1000, lo);
+            CHECK(n >= 23 && n <= 25);
+            CHECK(e <= 0.030);
+            CHECK(lo > 115);
+        }
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -706,6 +746,7 @@ int main(void)
     RUN(test_tempo_dnb);
     RUN(test_tempo_warmup_until_tempo);
     RUN(test_tempo_warmup_after_silence);
+    RUN(test_tempo_seek);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }

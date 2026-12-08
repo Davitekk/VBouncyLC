@@ -30,11 +30,13 @@
 #define SUBDIV_TOL       0.06  /* kicks this close to 1/4, 1/2, 3/4 period are not off-grid */
 #define PHASE_REFINE     0.125f/* a refit keeps the phase within +-this many periods ... */
 #define PHASE_SWITCH     1.3f  /* ... unless another fits this much better, twice in a row */
+#define PHASE_TIE        0.8f  /* a fresh fit this close to the half-beat grid is a tie */
 #define PHASE_AGREE      0.08  /* two candidate phases this close (in periods) agree */
 #define KERNEL_W         2.f   /* envelope steps; onsets this close count toward a grid point */
 #define FINE_SPAN       40     /* fine period search: +-4 % ... */
 #define FINE_STEP        0.001f/* ... in 0.1 % steps */
 #define PHASE_STEP       0.25f /* envelope steps between tried grid offsets */
+#define SEEK_RELOCK_S    2.5   /* after a seek, refit the phase on this much new audio */
 
 struct tempo {
     float  ws;          /* window duration, s */
@@ -42,7 +44,9 @@ struct tempo {
     int    head;        /* next ring slot to write */
     int    filled;
     float *ring;        /* onset envelope */
+    float *eng;         /* window energies, same slots as ring */
     float *lin;         /* scratch: ring unrolled, oldest first */
+    float *elin;        /* scratch: eng unrolled the same way */
     float *x;           /* scratch: smoothed, mean-removed envelope */
     int   *on_i;        /* scratch: indices of positive envelope values */
     float *on_e;        /* scratch: their values */
@@ -64,6 +68,7 @@ struct tempo {
     int    off_kicks;   /* consecutive kicks off the grid */
     int    have_cand;   /* the last refit preferred another phase ... */
     double cand;        /* ... this far (in periods, [0, 1)) after the grid */
+    double relock_at;   /* after a seek: refit the phase at this audio time, 0 if none */
 };
 
 /* The flux of an onset lands in the window that ends after it, on average
@@ -80,11 +85,13 @@ tempo_t *tempo_new(float window_s)
     t->ws = window_s;
     t->cap = (int)(TEMPO_BUF_S / window_s + 0.5);
     t->ring = calloc((size_t)t->cap, sizeof(float));
+    t->eng = calloc((size_t)t->cap, sizeof(float));
     t->lin = calloc((size_t)t->cap, sizeof(float));
+    t->elin = calloc((size_t)t->cap, sizeof(float));
     t->x = calloc((size_t)t->cap, sizeof(float));
     t->on_i = calloc((size_t)t->cap, sizeof(int));
     t->on_e = calloc((size_t)t->cap, sizeof(float));
-    if (!t->ring || !t->lin || !t->x || !t->on_i || !t->on_e) {
+    if (!t->ring || !t->eng || !t->lin || !t->elin || !t->x || !t->on_i || !t->on_e) {
         tempo_free(t);
         return NULL;
     }
@@ -100,7 +107,9 @@ void tempo_free(tempo_t *t)
     if (!t)
         return;
     free(t->ring);
+    free(t->eng);
     free(t->lin);
+    free(t->elin);
     free(t->x);
     free(t->on_i);
     free(t->on_e);
@@ -254,8 +263,11 @@ static int near_ratio(float a, float b, float ratio)
 static int unroll(tempo_t *t)
 {
     int n = t->filled;
-    for (int i = 0; i < n; i++)
-        t->lin[i] = t->ring[(t->head - n + i + t->cap) % t->cap];
+    for (int i = 0; i < n; i++) {
+        int k = (t->head - n + i + t->cap) % t->cap;
+        t->lin[i] = t->ring[k];
+        t->elin[i] = t->eng[k];
+    }
     return n;
 }
 
@@ -265,6 +277,21 @@ static int unroll(tempo_t *t)
  * row that agree on it: kick + offbeat-bass music scores the offbeat grid
  * nearly as high as the beat grid, and syncopated kicks (drum'n'bass read at
  * half tempo) win single refits now and then. */
+/* Summed peak energy just after each point of the grid (period p, offset phi)
+ * in elin[from..n-1]: the louder of two grids is the one on the kicks. */
+static float grid_energy(const tempo_t *t, int from, int n, float p, float phi)
+{
+    float s = 0;
+    for (double g = phi + p * ceil((from - phi) / p); g < n; g += p) {
+        int c = (int)floor(g + 0.5), hi = c + 2 < n ? c + 2 : n - 1;
+        float e = 0;
+        for (int i = c - 1 > from ? c - 1 : from; i <= hi; i++)
+            if (t->elin[i] > e) e = t->elin[i];
+        s += e;
+    }
+    return s;
+}
+
 static void lock_phase(tempo_t *t, int n, int span, double now_s)
 {
     float p = (float)(t->period / t->ws);
@@ -299,6 +326,14 @@ static void lock_phase(tempo_t *t, int n, int span, double now_s)
             phi = phi_cur;
         }
     } else {
+        /* No grid to stay near. When the half-beat grid fits the onsets
+         * about as well (a kick and an offbeat bass note look alike there),
+         * take whichever of the two lands on more energy: the kicks. */
+        float alt = phi + 0.5f * p;
+        if (alt >= p) alt -= p;
+        if (grid_score(t, m, p, alt) >= PHASE_TIE * best &&
+            grid_energy(t, n - span, n, p, alt) > grid_energy(t, n - span, n, p, phi))
+            phi = alt;
         t->have_cand = 0;
     }
     /* Latest grid point at or before the newest window. */
@@ -324,6 +359,7 @@ static void estimate(tempo_t *t, double now_s)
     int keep = (int)((now_s - t->sound_start) / t->ws) + 1;
     if (keep < n) {
         memmove(t->lin, t->lin + (n - keep), sizeof(float) * (size_t)keep);
+        memmove(t->elin, t->elin + (n - keep), sizeof(float) * (size_t)keep);
         n = keep;
     }
     float mean = 0;
@@ -430,6 +466,22 @@ static void nudge(tempo_t *t, double now_s)
     }
 }
 
+void tempo_seek(tempo_t *t)
+{
+    if (!t)
+        return;
+    /* The old envelope and phase describe audio from before the seek. */
+    t->filled = t->head = 0;
+    t->sound_start = t->last_now;
+    t->have_grid = t->have_cand = 0;
+    t->off_kicks = 0;
+    t->relock_at = t->last_now + SEEK_RELOCK_S;
+    if (t->bpm == 0)
+        t->nolock_s = 0; /* still looking for a tempo: warm up again */
+    if (t->next_est < t->last_now + TEMPO_FIRST_S)
+        t->next_est = t->last_now + TEMPO_FIRST_S;
+}
+
 int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
 {
     if (!t)
@@ -455,6 +507,7 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
         t->nolock_s += now_s - t->last_now;
     t->e_prev = energy;
     t->ring[t->head] = flux;
+    t->eng[t->head] = energy;
     t->head = (t->head + 1) % t->cap;
     if (t->filled < t->cap) t->filled++;
 
@@ -463,7 +516,12 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
         double step = t->bpm > 0 && !t->fresh ? TEMPO_EVERY_S : TEMPO_RETRY_S;
         while (t->next_est <= now_s) t->next_est += step;
     }
-    if (t->period > 0 && kick)
+    if (t->relock_at > 0 && now_s >= t->relock_at) {
+        t->relock_at = 0;
+        if (t->period > 0)
+            lock_phase(t, unroll(t), t->filled, now_s);
+    }
+    if (t->period > 0 && kick && t->relock_at == 0)
         nudge(t, now_s);
 
     int emitted = 0;
