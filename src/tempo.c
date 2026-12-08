@@ -20,7 +20,8 @@
 #define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
 #define TEMPO_MAX_MISSES 2     /* this many estimates in a row below KEEP: no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
-#define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it */
+#define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
+#define NUDGE_FREQ       0.025 /* ... and lengthens the period by this times the miss */
 #define RELOCK_KICKS     4     /* this many kicks in a row off the grid: refit phase */
 #define PHASE_SWITCH     1.3f  /* a new phase must fit this much better than the current one */
 #define KERNEL_W         2.f   /* envelope steps; onsets this close count toward a grid point */
@@ -42,7 +43,8 @@ struct tempo {
     double last_now;    /* now_s of the previous push */
     double last_loud;   /* now_s of the last window above the floor */
     double next_est;    /* audio time of the next estimate */
-    float  bpm;         /* 0 while there is no tempo */
+    float  bpm;         /* live tempo, 60 / period; 0 if no tempo */
+    float  est_bpm;     /* tempo set by the last estimate; nudges stay within +-4 % */
     float  pending;     /* an unconfirmed big change, 0 if none */
     int    misses;      /* consecutive estimates without confidence */
     int    fresh;       /* tempo just taken: confirm it after TEMPO_RETRY_S or drop it */
@@ -307,7 +309,7 @@ static void estimate(tempo_t *t, double now_s)
     /* A tempo just taken must be confirmed by a second confident estimate. */
     if (!(conf >= (t->fresh ? TEMPO_CONF_LOCK : TEMPO_CONF_KEEP))) {
         if (t->fresh || ++t->misses >= TEMPO_MAX_MISSES) {
-            t->bpm = 0;
+            t->bpm = t->est_bpm = 0;
             t->period = 0;
             t->pending = 0;
             t->have_grid = 0;
@@ -340,13 +342,16 @@ static void estimate(tempo_t *t, double now_s)
         t->pending = est;
     }
 
+    t->est_bpm = t->bpm;
     t->period = 60.0 / t->bpm;
     lock_phase(t, n, n, now_s);
     t->off_kicks = 0;
 }
 
-/* A detector kick near a predicted beat pulls the grid toward it; a run
- * of kicks off the grid (a seek, a phase jump) refits the phase. */
+/* A detector kick near a predicted beat pulls the grid toward it and adjusts
+ * the period a little (so a drifting live tempo is followed between
+ * estimates); a run of kicks off the grid (a seek, a phase jump) refits the
+ * phase. */
 static void nudge(tempo_t *t, double now_s)
 {
     double tk = now_s - latency(t);
@@ -354,6 +359,11 @@ static void nudge(tempo_t *t, double now_s)
     double d = fabs(tk - b0) < fabs(tk - b1) ? tk - b0 : tk - b1;
     if (fabs(d) <= NUDGE_WINDOW * t->period) {
         t->next_beat += NUDGE_GAIN * d;
+        double base = 60.0 / t->est_bpm;
+        double p = t->period + NUDGE_FREQ * d;
+        double lo = base * (1 - TEMPO_STEADY), hi = base * (1 + TEMPO_STEADY);
+        t->period = p < lo ? lo : p > hi ? hi : p;
+        t->bpm = (float)(60.0 / t->period);
         t->off_kicks = 0;
     } else if (++t->off_kicks >= RELOCK_KICKS) {
         int n = unroll(t);

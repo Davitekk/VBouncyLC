@@ -136,6 +136,17 @@ static void ev_add(double t, int kind, float amp)
 {
     if (ev_n < MAX_EV) { ev_t[ev_n] = t; ev_kind[ev_n] = kind; ev_a[ev_n++] = amp; }
 }
+/* Events may be slightly out of order (jitter, syncopation): sort them. */
+static void ev_sort(void)
+{
+    for (int i = 1; i < ev_n; i++)
+        for (int j = i; j > 0 && ev_t[j] < ev_t[j - 1]; j--) {
+            double t = ev_t[j]; ev_t[j] = ev_t[j - 1]; ev_t[j - 1] = t;
+            float a = ev_a[j]; ev_a[j] = ev_a[j - 1]; ev_a[j - 1] = a;
+            int k = ev_kind[j]; ev_kind[j] = ev_kind[j - 1]; ev_kind[j - 1] = k;
+        }
+}
+
 static float s_events(double t)
 {
     if (t == 0) { ev_i = 0; noise_seed = 99; }
@@ -516,6 +527,37 @@ static void test_tempo_pad_intro(void)
     CHECK(e <= 0.030);
 }
 
+/* A live drummer drifting 100 -> 108 BPM over 2 min, +-10 ms timing jitter. */
+static void test_tempo_drift(void)
+{
+    ev_reset(7);
+    int b = 0;
+    for (double t = 0; t < 120; b++) {
+        truth[ntruth++] = t;
+        ev_add(t + (ev_rand() - 0.5) * 0.02, EV_KICK, (float)(0.5 + 0.4 * ev_rand()));
+        if (b % 2 == 1) ev_add(t, EV_SNARE, 1);
+        t += 60 / (100 + 8 * t / 120);
+    }
+    ev_sort();
+    drive(44100, 2, 120, s_events, 1024);
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < npush; i++)
+        if (push_bpm[i] != 0) {
+            if (push_bpm[i] < lo) lo = push_bpm[i];
+            if (push_bpm[i] > hi) hi = push_bpm[i];
+        }
+    int n, real = 0;
+    for (int i = 0; i < ntruth; i++)
+        if (truth[i] > 15) real++;
+    double mean, e = truth_err(15, &mean, &n);
+    printf("  %d beats after 15 s (%d in the music): mean %.1f ms, worst %.1f ms; "
+           "bpm %.2f..%.2f, %.2f at 120 s\n", n, real, mean * 1000, e * 1000, lo, hi, bpm_at(120));
+    CHECK(n >= real - 2 && n <= real + 1);
+    CHECK(mean <= 0.020);
+    CHECK(e <= 0.050);
+    CHECK(lo >= 95 && hi <= 113);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -537,6 +579,7 @@ int main(void)
     RUN(test_tempo_speech);
     RUN(test_tempo_random_notes);
     RUN(test_tempo_pad_intro);
+    RUN(test_tempo_drift);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }
