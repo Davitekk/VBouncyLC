@@ -30,8 +30,6 @@
 
 #define BC_W 640
 #define BC_H 480
-#define BC_FLOOR 430
-#define BC_CONE_H 260
 #define BC_BG 0x101820
 
 static int  Open(vlc_object_t *);
@@ -118,10 +116,10 @@ static void render(filter_sys_t *sys, mtime_t date)
     float aspect = (float)sys->img.w / (float)sys->img.h;
     int dh = (int)(BC_CONE_H * p->squash);
     int dw = (int)(BC_CONE_H * aspect / p->squash);
-    draw_shadow(fb, BC_W, BC_H, pitch, BC_W / 2, BC_FLOOR,
+    draw_shadow(fb, BC_W, BC_H, pitch, BC_W / 2, BC_FLOOR_Y,
                 (int)(dw * 0.55f * k), (int)(18 * k), 0.6f * k);
     draw_blit_scaled(fb, BC_W, BC_H, pitch, &sys->img,
-                     BC_W / 2, BC_FLOOR - (int)p->y, dw, dh);
+                     BC_W / 2, BC_FLOOR_Y - (int)p->y, dw, dh);
 
     pic->date = date;
     vout_PutPicture(sys->p_vout, pic);

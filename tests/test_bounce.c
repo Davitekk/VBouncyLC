@@ -141,6 +141,26 @@ static void test_phys_huge_dt(void)
     CHECK(isfinite(p.squash));
 }
 
+/* Whole cone stays on screen for any tempo/strength, in 1024-frame steps. */
+static void test_phys_cone_stays_on_screen(void)
+{
+    const float strengths[] = { 0.2f, 0.4f, 1.f, 2.f };
+    const float dt = 1024.f / 44100.f;
+    float worst = 1e9f;
+    for (unsigned si = 0; si < sizeof strengths / sizeof *strengths; si++)
+        for (int period = 7; period <= 40; period++) { /* 0.16 .. 0.93 s */
+            cone_phys_t p; phys_init(&p);
+            for (int i = 0; i < 2000; i++) {
+                if (i % period == 0) phys_kick(&p, strengths[si]);
+                phys_step(&p, dt);
+                float top = BC_FLOOR_Y - p.y - BC_CONE_H * p.squash;
+                if (top < worst) worst = top;
+                CHECK(p.y >= 0);
+            }
+        }
+    CHECK(worst >= BC_TOP_MARGIN - 0.01f);
+}
+
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
 
 int main(void)
@@ -157,5 +177,6 @@ int main(void)
     RUN(test_phys_jump_and_land);
     RUN(test_phys_stronger_higher);
     RUN(test_phys_huge_dt);
+    RUN(test_phys_cone_stays_on_screen);
     return failures ? 1 : 0;
 }
