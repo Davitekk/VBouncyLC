@@ -1,8 +1,7 @@
 # Bouncy Cone
 
 A silly [VLC](https://www.videolan.org/vlc/) 3.x visualization plugin: VLC's
-own traffic cone hops to the beat of whatever you are playing. Squash,
-stretch, repeat.
+own traffic cone hops to the beat of whatever you are playing. Boing boing :3
 
 A small cone sits in the middle of a black screen. After a few seconds of
 music it locks onto the song's tempo and bounces in place on every beat. If
