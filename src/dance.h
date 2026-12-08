@@ -1,0 +1,28 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+#ifndef DANCE_H
+#define DANCE_H
+
+/* Layout and choreography in the 640x480 frame (y down). Pure C, no VLC. */
+#define BC_FRAME_W 640
+#define BC_FRAME_H 480
+#define BC_MARGIN    8
+
+typedef struct {
+    float cone_h, cone_w;        /* resting visible size, px */
+    float cx, cy;                /* C: base centre, px (y down) */
+    float spread, rise, apex;    /* after fit guard */
+    float squash_max;            /* after fit guard, <= 1.7, >= 1.0 */
+} dance_layout_t;
+/* aspect = W/H of the visible cone. dance == 0: spread = rise = 0 (every hop in place at C).
+ * The fit guard keeps every pose within BC_MARGIN of the frame by shrinking spread,
+ * then apex, then squash_max; it never changes cone_h/cone_w. */
+dance_layout_t dance_layout(float aspect /* W/H */, int size_pct, float intensity, int dance);
+
+typedef struct { float x, y, w, h, angle; } dance_pose_t; /* base centre px, drawn size px, radians: <0 leans left */
+typedef struct dance dance_t;     /* opaque */
+dance_t *dance_new(const dance_layout_t *l);
+void     dance_free(dance_t *d);
+void     dance_beat(dance_t *d, double t, double period); /* beat at audio time t; period = expected gap to next */
+dance_pose_t dance_pose(dance_t *d, double t);           /* advances internal state to t (t non-decreasing) */
+
+#endif
