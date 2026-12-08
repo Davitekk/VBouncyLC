@@ -171,67 +171,6 @@ static void test_beat_nan_recovers(void)
     CHECK(n >= 7 && n <= 9);
 }
 
-static void test_phys_rest(void)
-{
-    cone_phys_t p; phys_init(&p);
-    for (int i = 0; i < 200; i++) phys_step(&p, 1.0f / 60);
-    CHECK(p.y == 0);
-    CHECK(fabsf(p.squash - 1) < 0.02f);
-}
-static void test_phys_jump_and_land(void)
-{
-    cone_phys_t p; phys_init(&p);
-    phys_kick(&p, 1);
-    float max = 0;
-    int ok = 1;
-    for (int i = 0; i < 120; i++) {
-        phys_step(&p, 1.0f / 60);
-        if (p.y > max) max = p.y;
-        if (p.y < 0) ok = 0;
-    }
-    CHECK(max > 50);
-    CHECK(ok);
-    CHECK(p.y == 0);
-    CHECK(fabsf(p.squash - 1) < 0.02f);
-}
-static float peak(float strength)
-{
-    cone_phys_t p; phys_init(&p);
-    phys_kick(&p, strength);
-    float max = 0;
-    for (int i = 0; i < 120; i++) { phys_step(&p, 1.0f / 60); if (p.y > max) max = p.y; }
-    return max;
-}
-static void test_phys_stronger_higher(void) { CHECK(peak(2) > peak(0.3f)); }
-static void test_phys_huge_dt(void)
-{
-    cone_phys_t p; phys_init(&p);
-    phys_kick(&p, 2);
-    phys_step(&p, 5.0f);
-    CHECK(isfinite(p.y) && p.y >= 0 && p.y <= 1000);
-    CHECK(isfinite(p.squash));
-}
-
-/* Whole cone stays on screen for any tempo/strength, in 1024-frame steps. */
-static void test_phys_cone_stays_on_screen(void)
-{
-    const float strengths[] = { 0.2f, 0.4f, 1.f, 2.f };
-    const float dt = 1024.f / 44100.f;
-    float worst = 1e9f;
-    for (unsigned si = 0; si < sizeof strengths / sizeof *strengths; si++)
-        for (int period = 7; period <= 40; period++) { /* 0.16 .. 0.93 s */
-            cone_phys_t p; phys_init(&p);
-            for (int i = 0; i < 2000; i++) {
-                if (i % period == 0) phys_kick(&p, strengths[si]);
-                phys_step(&p, dt);
-                float top = BC_FLOOR_Y - p.y - BC_CONE_H * p.squash;
-                if (top < worst) worst = top;
-                CHECK(p.y >= 0);
-            }
-        }
-    CHECK(worst >= BC_TOP_MARGIN - 0.01f);
-}
-
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
 
 int main(void)
@@ -247,10 +186,5 @@ int main(void)
     RUN(test_beat_after_silence);
     RUN(test_beat_zero_frames);
     RUN(test_beat_nan_recovers);
-    RUN(test_phys_rest);
-    RUN(test_phys_jump_and_land);
-    RUN(test_phys_stronger_higher);
-    RUN(test_phys_huge_dt);
-    RUN(test_phys_cone_stays_on_screen);
     return failures ? 1 : 0;
 }

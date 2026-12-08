@@ -1,8 +1,13 @@
 # Bouncy Cone
 
 A silly [VLC](https://www.videolan.org/vlc/) 3.x visualization plugin: VLC's
-own traffic cone bounces to the beat of whatever you are playing. Squash,
+own traffic cone hops to the beat of whatever you are playing. Squash,
 stretch, repeat.
+
+A small cone sits in the middle of a black screen. After a few seconds of
+music it locks onto the song's tempo and bounces in place on every beat. If
+you want more, turn on the dance: the cone then hops in a V, from the centre
+to the left, back through the centre and over to the right.
 
 <!-- TODO: add docs/bouncy-cone.gif and show it here:
 ![Bouncy Cone](docs/bouncy-cone.gif) -->
@@ -47,6 +52,26 @@ vlc --audio-visual=bouncycone song.mp3
 ```
 
 To turn it off, set *Audio visualizations* back to **Disable**.
+
+## Settings
+
+Find them under **Tools → Preferences → Show settings: All → Audio →
+Visualizations → Bouncy Cone**:
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Bounce intensity | 1.0 (0.25 to 2.0) | How high the cone hops and how wide it dances |
+| Cone size (%) | 100 (50 to 200) | Cone size relative to VLC's own centred cone |
+| Dance left and right | off | Hop in a V between the centre and both sides instead of bouncing in place |
+
+Or from the command line:
+
+```sh
+vlc --audio-visual=bouncycone --bouncycone-intensity=1.5 --bouncycone-size=150 song.mp3
+vlc --audio-visual=bouncycone --bouncycone-dance song.mp3
+```
+
+Changes apply from the next track.
 
 ### Why isn't it in Audio → Visualizations?
 

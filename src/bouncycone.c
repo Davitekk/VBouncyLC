@@ -19,18 +19,21 @@
 #include <vlc_image.h>
 #include <vlc_url.h>
 
+#include <math.h>
 #include <stdlib.h>
 
 #include "bounce.h"
+#include "dance.h"
 #include "draw.h"
+#include "tempo.h"
 
 #ifndef BC_ICON_URL
 # define BC_ICON_URL "file:///usr/share/icons/hicolor/256x256/apps/vlc.png"
 #endif
 
-#define BC_W 640
-#define BC_H 480
-#define BC_BG 0x101820
+#define BC_W BC_FRAME_W
+#define BC_H BC_FRAME_H
+#define BC_BG 0x000000
 #define BC_FPS 30
 
 static int  Open(vlc_object_t *);
@@ -44,6 +47,15 @@ vlc_module_begin()
     set_capability("visualization", 0)
     set_callbacks(Open, Close)
     add_shortcut("bouncycone")
+    add_float_with_range("bouncycone-intensity", 1.0, 0.25, 2.0,
+                         N_("Bounce intensity"),
+                         N_("How high the cone hops and how wide it dances"), false)
+    add_integer_with_range("bouncycone-size", 100, 50, 200,
+                           N_("Cone size (%)"),
+                           N_("Cone size relative to VLC's own centred cone"), false)
+    add_bool("bouncycone-dance", false, N_("Dance left and right"),
+             N_("Hop in a V between the centre and both sides instead of bouncing in place"),
+             false)
 vlc_module_end()
 
 struct filter_sys_t {
@@ -52,7 +64,10 @@ struct filter_sys_t {
     vlc_thread_t    thread;
     rgba_image_t    img;
     beat_detector_t beat;
-    cone_phys_t     phys;
+    tempo_t        *tempo;
+    dance_t        *dance;
+    double          last_det_beat; /* audio time of the last detector beat, s */
+    float           logged_bpm;    /* last tempo written to the log */
     unsigned        channels;
     unsigned        rate;
     uint64_t        audio_pos;   /* audio frames processed */
@@ -101,7 +116,7 @@ static int load_icon(filter_t *p_filter, rgba_image_t *img)
     return ret;
 }
 
-static void render(filter_sys_t *sys, mtime_t date)
+static void render(filter_sys_t *sys, mtime_t date, double t)
 {
     picture_t *pic = vout_GetPicture(sys->p_vout);
     if (!pic)
@@ -109,22 +124,39 @@ static void render(filter_sys_t *sys, mtime_t date)
 
     uint32_t *fb = (uint32_t *)pic->p[0].p_pixels;
     unsigned pitch = pic->p[0].i_pitch / 4;
-    const cone_phys_t *p = &sys->phys;
 
     draw_clear(fb, BC_W, BC_H, pitch, BC_BG);
-
-    float k = 1.f - p->y / 400.f;
-    if (k < 0.3f) k = 0.3f;
-    float aspect = (float)sys->img.w / (float)sys->img.h;
-    int dh = (int)(BC_CONE_H * p->squash);
-    int dw = (int)(BC_CONE_H * aspect / p->squash);
-    draw_shadow(fb, BC_W, BC_H, pitch, BC_W / 2, BC_FLOOR_Y,
-                (int)(dw * 0.55f * k), (int)(18 * k), 0.6f * k);
-    draw_blit_scaled(fb, BC_W, BC_H, pitch, &sys->img,
-                     BC_W / 2, BC_FLOOR_Y - (int)p->y, dw, dh);
+    dance_pose_t p = dance_pose(sys->dance, t);
+    draw_blit_rotated(fb, BC_W, BC_H, pitch, &sys->img, p.x, p.y, p.w, p.h, p.angle);
 
     pic->date = date;
     vout_PutPicture(sys->p_vout, pic);
+}
+
+/* Feed one completed detector window to the tempo tracker and the dance.
+ * now = audio time at the end of that window, s. */
+static void on_window(filter_t *p_filter, double now)
+{
+    filter_sys_t *sys = p_filter->p_sys;
+    double bt;
+    int beat = tempo_push(sys->tempo, sys->beat.last_energy, sys->beat.last_kick, now, &bt);
+    float bpm = tempo_bpm(sys->tempo);
+
+    if (bpm > 0) {
+        if (beat)
+            dance_beat(sys->dance, bt, 60.0 / bpm);
+        if (fabsf(bpm - sys->logged_bpm) >= 0.5f) {
+            msg_Dbg(p_filter, "tempo %.1f BPM", bpm);
+            sys->logged_bpm = bpm;
+        }
+    } else if (sys->beat.last_kick) {
+        /* No tempo yet: hop on the detector's own beats. */
+        double gap = now - sys->last_det_beat; /* +inf on the first one */
+        if (gap < 0.25) gap = 0.25;
+        if (gap > 0.8) gap = 0.8;
+        dance_beat(sys->dance, now, gap);
+        sys->last_det_beat = now;
+    }
 }
 
 static void *Thread(void *data)
@@ -138,8 +170,8 @@ static void *Thread(void *data)
 
         /* Video frames are paced by audio time: frame k is drawn once
          * k/30 s of audio has gone through, whatever the sample rate or
-         * block size. Chunks also stay within one analysis window so the
-         * physics steps no coarser than it is tuned for. */
+         * block size. Chunks also stay within one analysis window, so each
+         * completes at most one window for the tempo tracker. */
         const float *samples = (const float *)block->p_buffer;
         unsigned total = block->i_nb_samples;
         for (unsigned off = 0; off < total; ) {
@@ -150,18 +182,20 @@ static void *Thread(void *data)
             if (n > sys->beat.window)
                 n = sys->beat.window;
 
-            float strength = beat_feed(&sys->beat,
-                                       samples + (size_t)off * sys->channels,
-                                       n, sys->channels);
-            if (strength > 0)
-                phys_kick(&sys->phys, strength);
-            phys_step(&sys->phys, (float)n / (float)sys->rate);
+            unsigned windows = sys->beat.windows;
+            beat_feed(&sys->beat, samples + (size_t)off * sys->channels,
+                      n, sys->channels);
             off += n;
             sys->audio_pos += n;
+            /* The window ended beat.count frames before the end of this chunk. */
+            if (sys->beat.windows != windows)
+                on_window(p_filter, (double)(sys->audio_pos - sys->beat.count)
+                                    / sys->rate);
 
             if (sys->audio_pos >= frame_at) {
                 sys->next_vframe++;
-                render(sys, block->i_pts + (mtime_t)off * CLOCK_FREQ / sys->rate);
+                render(sys, block->i_pts + (mtime_t)off * CLOCK_FREQ / sys->rate,
+                       (double)sys->audio_pos / sys->rate);
             }
         }
 
@@ -217,14 +251,37 @@ static int Open(vlc_object_t *obj)
         goto error;
     }
 
-    if (load_icon(p_filter, &sys->img) != 0) {
+    if (load_icon(p_filter, &sys->img) != 0 || image_crop_alpha(&sys->img) != 0) {
         msg_Warn(p_filter, "cannot load %s, drawing a cone instead", BC_ICON_URL);
+        free(sys->img.px);
+        sys->img.px = NULL;
         if (draw_fallback_cone(&sys->img, 256) != 0)
-            goto error_vout;
+            goto error_img;
+        if (image_crop_alpha(&sys->img) != 0)
+            goto error_img;
     }
 
+    /* Settings are read once per track (the filter is rebuilt for each). */
+    float intensity = var_InheritFloat(p_filter, "bouncycone-intensity");
+    if (!(intensity >= 0.25f)) intensity = 0.25f; /* also catches NaN */
+    if (intensity > 2.f) intensity = 2.f;
+    int64_t size = var_InheritInteger(p_filter, "bouncycone-size");
+    if (size < 50) size = 50;
+    if (size > 200) size = 200;
+    bool dance = var_InheritBool(p_filter, "bouncycone-dance");
+
+    dance_layout_t layout = dance_layout((float)sys->img.w / (float)sys->img.h,
+                                         (int)size, intensity, dance);
+    if (image_downscale_box(&sys->img, (unsigned)ceilf(2.f * layout.cone_h)) != 0)
+        goto error_img;
+
     beat_init(&sys->beat, sys->rate);
-    phys_init(&sys->phys);
+    sys->tempo = tempo_new((float)sys->beat.window / (float)sys->rate);
+    sys->dance = dance_new(&layout);
+    if (!sys->tempo || !sys->dance)
+        goto error_img;
+    sys->last_det_beat = -INFINITY;
+    sys->logged_bpm = 0;
     sys->audio_pos = 0;
     sys->next_vframe = 0; /* frame 0 is drawn after the first chunk */
 
@@ -243,8 +300,9 @@ static int Open(vlc_object_t *obj)
     return VLC_SUCCESS;
 
 error_img:
+    dance_free(sys->dance);
+    tempo_free(sys->tempo);
     free(sys->img.px);
-error_vout:
     aout_filter_RequestVout(p_filter, sys->p_vout, NULL);
 error:
     p_filter->p_sys = NULL;
@@ -261,6 +319,8 @@ static void Close(vlc_object_t *obj)
     vlc_join(sys->thread, NULL);
     block_FifoRelease(sys->fifo);
     aout_filter_RequestVout(p_filter, sys->p_vout, NULL);
+    dance_free(sys->dance);
+    tempo_free(sys->tempo);
     free(sys->img.px);
     free(sys);
 }

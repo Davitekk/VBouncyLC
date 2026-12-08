@@ -43,81 +43,6 @@ static void test_clear(void)
     puts("ok test_clear");
 }
 
-static void test_blit_opaque(void)
-{
-    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
-    rgba_image_t img = { 2, 2, src };
-    reset(BG);
-    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
-    CHECK(px(32, 30) == 0x00FF00);
-    CHECK(px(32, 41) == BG);
-    CHECK(px(20, 30) == BG);
-    CHECK(guards_ok());
-    puts("ok test_blit_opaque");
-}
-
-static void test_blit_transparent(void)
-{
-    uint32_t src[4] = { 0x00FF0000, 0x00FF0000, 0x00FF0000, 0x00FF0000 };
-    rgba_image_t img = { 2, 2, src };
-    reset(BG);
-    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
-    int same = 1;
-    for (unsigned y = 0; y < H; y++)
-        for (unsigned x = 0; x < W; x++)
-            if (px(x, y) != BG) same = 0;
-    CHECK(same);
-    CHECK(guards_ok());
-    puts("ok test_blit_transparent");
-}
-
-static void test_blit_half_alpha(void)
-{
-    uint32_t src[4] = { 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF };
-    rgba_image_t img = { 2, 2, src };
-    reset(0);
-    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
-    uint32_t p = px(32, 30);
-    for (int s = 0; s <= 16; s += 8) {
-        unsigned c = (p >> s) & 0xff;
-        CHECK(c >= 0x7C && c <= 0x84);
-    }
-    CHECK(guards_ok());
-    puts("ok test_blit_half_alpha");
-}
-
-static void test_blit_clipped(void)
-{
-    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
-    rgba_image_t img = { 2, 2, src };
-    reset(BG);
-    draw_blit_scaled(fb, W, H, P, &img, -5, 200, 100, 400);
-    CHECK(guards_ok());
-    puts("ok test_blit_clipped");
-}
-
-static void test_shadow(void)
-{
-    reset(0x808080);
-    draw_shadow(fb, W, H, P, 32, 40, 20, 4, 0.5f);
-    CHECK((px(32, 40) & 0xff) < 0x80);
-    CHECK(px(0, 0) == 0x808080);
-    CHECK(guards_ok());
-    puts("ok test_shadow");
-}
-
-static void test_shadow_opacity_clamped(void)
-{
-    reset(0x808080);
-    draw_shadow(fb, W, H, P, 32, 40, 20, 4, 5.0f);
-    CHECK(px(32, 40) == 0);
-    reset(0x808080);
-    draw_shadow(fb, W, H, P, 32, 40, 20, 4, -3.0f);
-    CHECK(px(32, 40) == 0x808080);
-    CHECK(guards_ok());
-    puts("ok test_shadow_opacity_clamped");
-}
-
 static void test_fallback_cone(void)
 {
     rgba_image_t img;
@@ -275,12 +200,6 @@ static void test_downscale_noop(void)
 int main(void)
 {
     test_clear();
-    test_blit_opaque();
-    test_blit_transparent();
-    test_blit_half_alpha();
-    test_blit_clipped();
-    test_shadow();
-    test_shadow_opacity_clamped();
     test_fallback_cone();
     test_rot_upright();
     test_rot_right_90();
