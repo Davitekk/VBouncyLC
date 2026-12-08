@@ -1,0 +1,191 @@
+# Bouncy Cone v2: steady tempo, V-dance, settings (design)
+
+Builds on `2026-12-08-bouncy-cone-design.md` (v1). Everything there still holds unless this
+document changes it.
+
+## Intent
+The user tried v1 with real music. They want the cone to follow the song's **steady tempo**
+rather than react to every bass hit, to be **small and centred like VLC's own idle cone**, to
+dance in a **V pattern** between the centre and the two sides, and to have a setting for
+**bounce intensity**. It is still a silly, very bouncy toy.
+
+## Goals
+1. **Tempo-locked hops.** Measure the song's BPM, hop exactly on that steady beat, and
+   re-check the tempo every 10 s of audio so it adapts without jitter.
+2. **Size and place by default.** At default settings the resting cone matches VLC's idle cone
+   in the user's screenshot: centred in the picture, about **13 % of the picture height**, on
+   a **black** background.
+3. **V-dance**, one move per beat, in a 6-beat loop (decided, see below).
+4. **Settings** in Preferences → All → Audio → Visualizations → Bouncy Cone:
+   **Bounce intensity** and **Cone size**.
+
+## Non-goals
+Same as v1 (no Audio-menu entry, no Windows yet, no VLC 4, no 3D). Also none of these:
+changing the settings live while a visualization is playing (they apply the next time it
+starts), user-chosen colours or background, and a manual BPM override.
+
+## Anti-goals
+- Hops drifting off the beat, or the tempo flickering between values (for example
+  doubling and halving).
+- The cone leaving the picture at any setting.
+- Jagged, pixelated cone edges at the new small size.
+- Anything that stalls VLC's audio thread (the v1 rule still applies).
+
+## Approaches (tempo measurement)
+- **A. Bass-onset autocorrelation with phase locking: picked.** Build an onset envelope from
+  the bass energy, autocorrelate the last ~10 s, pick the best tempo in 60–180 BPM, and align
+  the beat grid to the actual kicks. It is robust to syncopation, at about 150 lines of C.
+- B. Histogram of inter-kick gaps from the v1 detector. It is smaller, but it confuses
+  half-time and syncopated drums and drifts to double or half speed.
+- Ruled out: a beat-tracking library (aubio), because it adds a dependency that complicates
+  the planned Windows build.
+
+## Decided with the user
+- **Tempo** comes from approach A. The first estimate is made after **5 s** of audio, then it
+  is re-estimated **every 10 s**. Until the first estimate exists, the v1 beat detector drives
+  the hops.
+- **V-dance loop**, one move per beat. Spots: **C** is the centre and resting place. **L** and
+  **R** are side spots placed a little higher than C, so the path makes a V.
+  | Beat | Move |
+  |---|---|
+  | 1 | hop C → L, tilted toward the left |
+  | 2 | bounce in place at L, upright |
+  | 3 | hop L → C |
+  | 4 | hop C → R, tilted toward the right |
+  | 5 | bounce in place at R, upright |
+  | 6 | hop R → C, then repeat |
+- **Intensity** scales how high the hops arc and how wide the V is.
+- Stretch on take-off, squash on landing, and a tilt toward the travel direction (option "C,
+  both" from the conversation).
+
+## Design
+
+### Tempo tracker (new, pure C, no VLC dependency, unit-tested)
+- **Onset envelope:** one value per analysis window (the v1 ~23 ms windows, ≈43 values/s).
+  Each value is the positive part of the window-to-window increase in log bass energy
+  (half-wave-rectified flux). Keep the last 10 s in a ring buffer.
+- **Estimate** (at 5 s, then every 10 s of audio):
+  1. Autocorrelate the envelope over the lags that correspond to 60–180 BPM.
+  2. Multiply by a gentle preference curve centred near 120 BPM, a log-Gaussian, so that
+     double and half tempos lose ties.
+  3. Refine the peak with parabolic interpolation, so the BPM is not limited to whole lags.
+- **Steadiness:**
+  - A new estimate within ±4 % of the current one is blended in (70 % old, 30 % new).
+  - A bigger change is accepted only if two consecutive estimates agree within ±4 %. Only then
+    does the tempo jump, which handles real tempo changes.
+  - A result that is exactly double or half of the current tempo (±4 %) is ignored.
+- **Phase:**
+  - At each estimate, choose the grid offset that maximises the summed envelope at grid
+    positions over the buffer.
+  - Between estimates, when a v1-detected kick falls within ±15 % of a period from a predicted
+    beat, nudge the phase 20 % of the way toward the kick. This keeps it locked without
+    jitter.
+- **Silence:** if the bass energy stays below the v1 floor for more than 1 s, emit no beats.
+  The cone returns to C and rests. The tempo is kept, so it resumes cleanly.
+- **Output:** "a beat happens at audio time t" events, plus the current period. All of this is
+  block-size independent, like v1.
+
+### Choreography (replaces v1's free gravity physics)
+- **Timing:** each move is a keyframed hop that takes off on a beat and lands exactly on the
+  next beat. The flight time is one period minus a short ground contact (~15 % of the period,
+  where the landing squash happens). That is what makes the dance look locked to the music.
+- **Path:** horizontal position is interpolated from the start spot to the target spot. The
+  vertical position is a parabola whose apex is `apex_height` above the higher of the two
+  spots. An in-place bounce at L or R uses the same arc with no horizontal travel.
+- **Body:**
+  - Squash and stretch use v1's damped spring: a stretch impulse at take-off and a squash
+    impulse at landing.
+  - Tilt follows the horizontal travel direction, up to about ±15°. It eases back to 0 during
+    the in-place bounce and while resting.
+- **Driver:** before the tempo is known, v1 detector beats drive the same loop, one move per
+  detected beat, with the flight time set from the time since the previous beat, clamped to
+  0.25–0.8 s.
+- **Rest:** with no beats for more than one period plus 0.5 s, the cone finishes its move, goes
+  back to C and rests upright.
+
+### Layout (in the 640×480 frame, which VLC scales to the window)
+Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
+
+| Thing | Value |
+|---|---|
+| Cone height at default size | `H = 0.13 × 480 ≈ 62 px` |
+| Resting spot C | cone centred in the frame |
+| Side spots L and R | `±2·W·intensity` horizontally, `0.5·H` higher than C |
+| Hop apex | `0.8·H·intensity` above the higher endpoint |
+
+- **Fit guard:** at every setting combination, the whole cone (including max stretch, tilt and
+  apex) must stay inside the frame with an 8 px margin. If a combination would not fit,
+  shrink the V spread and apex, never the cone. This is a pure function, tested at the
+  extreme settings.
+- **Background:** black (`0x000000`). The v1 floor shadow is dropped: with the V's spots at
+  different heights there is no floor, and VLC's idle cone has none.
+
+### Drawing
+- New: alpha-blended blit with **rotation** (for tilt) and **bilinear sampling**.
+- The icon is box-filtered down once at start, to about 2× the default drawn height, so the
+  small cone stays smooth. The fallback cone gets the same treatment.
+
+### Settings (VLC module options, read once when the visualization starts)
+| Option | Label | Range | Default |
+|---|---|---|---|
+| `bouncycone-intensity` | Bounce intensity | 0.25–2.0 | 1.0 |
+| `bouncycone-size` | Cone size (%) | 50–200 | 100 |
+
+- They appear under Preferences → All → Audio → Visualizations → Bouncy Cone.
+- They can also be set on the command line, for example `--bouncycone-intensity=1.5`.
+- The README documents both.
+
+### Tests (assert-based, like v1)
+- **Tempo, steady:** synthetic kicks at 90, 120 and 150 BPM. The estimate after 5 s is within
+  ±1.5 BPM.
+- **Tempo, syncopated:** a pattern with kicks on 1 and the "and" of 2, plus hi-hats on
+  eighths, at 120 BPM. The estimate is 120 ± 1.5, not 60 or 240.
+- **Tempo change:** 120 → 140 BPM at 20 s. The tracker reports 140 ± 1.5 within two re-estimates
+  and never reports 70 or 280.
+- **Phase:** predicted beats land within 30 ms of the true kicks once locked.
+- **Block sizes:** all of the above also hold at block sizes 1152, 576, 4096 and random.
+- **Silence:** no beats during silence, and beats resume after it.
+- **Choreography:** over 6 beats the landing spots run C→L, L, L→C, C→R, R, R→C, and landings
+  fall exactly on beat times. Tilt is 0 during in-place bounces.
+- **Fit:** the cone's bounding box (rotated, stretched, at the apex) stays inside the margin
+  at size 50 % and 200 % combined with intensity 0.25 and 2.0.
+- **Drawing:** the rotated blit at 0° matches the unrotated blit, at 90° the bounding box
+  swaps, and clipping stays safe.
+
+## Builder questions settled (my calls)
+- **Loop counter, not bars.** Beat 1 of the 6-beat loop is simply the first beat after the
+  visualization starts or after a rest; there is no downbeat/bar detection.
+- **Warm-up → tempo handover.** The loop index carries over and the cone is not reset. A hop
+  already in flight lands at its planned time; the next take-off waits for the next grid
+  beat (the ground contact absorbs the difference). From then on every take-off is a grid beat.
+- **Rest/resume.** After the tempo is known, "no beats" only happens via the silence rule.
+  A hop in flight always completes at its planned time; then the cone hops back to C if not
+  already there and rests upright. When beats resume, the loop restarts at beat 1 from C.
+- **Size and fit.** Cone size range is **50–200 %** (300 % cannot fit a full stretch in a 480 px
+  frame). The fit guard clamps to the 8 px margin by shrinking V spread and apex, down to zero;
+  if the stretched cone still would not fit, it lowers the maximum stretch for that size. It
+  never shrinks the resting cone.
+- **What H measures.** `H` and `W` are the visible cone's bounding box: transparent padding is
+  cropped from the icon (and fallback) at load. Squash/stretch scale about the base centre
+  (as in v1); tilt pivots at the base centre.
+- **Envelope rate.** The onset envelope uses the v1 analysis window, which is already a fixed
+  duration (`rate·1024/44100` frames ≈ 23 ms) at any sample rate. Tempo accuracy target is
+  ±1.5 BPM (parabolic peak interpolation); the builder may lengthen the analysis buffer if
+  needed to meet it, but not shorten the 5 s first estimate.
+- **"Exactly on the beat"** is tested on the dance model's continuous time (a pure function of
+  audio time), not on rendered frames; frame dating stays as in v1.
+- **Options** use `add_float_with_range` / `add_integer_with_range` and are also clamped in
+  code when read.
+- **Test signals** reuse v1's synthetic kick generator; tempo tests run at 44.1 and 48 kHz.
+
+## My calls (correct any)
+- 13 % height, the V geometry (2 cone-widths out, half a cone-height up), the apex 0.8·H,
+  the ±15° tilt and the ±4 % steadiness window are starting values, tuned by eye.
+- Settings apply the next time the visualization starts (per track), not live.
+- The floor shadow is removed, and the background is black.
+- The v1 detector stays and is reused for warm-up and phase nudging.
+
+## Left to the builder
+Exact envelope and autocorrelation details within the description above, spring constants,
+easing curves, and the file split (a new `tempo.c` and `dance.c` next to `bounce.c` is
+expected).
