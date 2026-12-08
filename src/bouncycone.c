@@ -72,6 +72,11 @@ vlc_module_begin()
                               "Motion blur makes 60 look smoother instead"), false)
     add_bool("bouncycone-blur", false, N_("Motion blur"),
              N_("Blur the cone along its motion, like a camera"), false)
+    add_float_with_range("bouncycone-tempo-every", 2.0, 0.1, 60.0,
+                         N_("Tempo check interval (s)"),
+                         N_("How often, in seconds of music, the song's tempo is checked "
+                            "again. Shorter follows tempo changes sooner; longer keeps the "
+                            "beat steadier. Each check looks at the last 10 s of music"), false)
     add_float_with_range("bouncycone-blur-strength", 1.0, 0.25, 4.0,
                          N_("Motion blur strength"),
                          N_("How long a trail the blur leaves: 1 is half a frame at 60 fps, "
@@ -492,6 +497,7 @@ static int Open(vlc_object_t *obj)
 
     beat_init(&sys->beat, sys->rate);
     sys->tempo = tempo_new((float)sys->beat.window / (float)sys->rate);
+    tempo_set_interval(sys->tempo, var_InheritFloat(p_filter, "bouncycone-tempo-every"));
     sys->dance = dance_new(&layout);
     if (!sys->tempo || !sys->dance)
         goto error_img;

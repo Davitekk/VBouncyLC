@@ -156,6 +156,14 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 | `bouncycone-fps` | Frame rate | 24–120 | 60 |
 | `bouncycone-blur` | Motion blur | on/off | off |
 | `bouncycone-blur-strength` | Motion blur strength | 0.25–4 | 1.0 |
+| `bouncycone-tempo-every` | Tempo check interval (s) | 0.1–60 | 2 |
+
+- **Tempo check interval** (v1.1, asked for by the user): the 2 s estimate interval is a
+  setting. A tempo is dropped after weak estimates in a row for about 10 s (at least 2), so
+  that rule does not change with the interval. The full phase refit stays every 10 s. Each
+  estimate still reads the last 10 s of onsets, so even at 0.1 s a tempo change shows after
+  ~4–5 s (tested: 120 → 140 BPM taken 4.6 s after the change). CPU cost at 0.1 s is
+  negligible.
 
 - **Frame rate** (added after v2, asked for by the user for a 180 Hz monitor): frames were
   fixed at 30 fps. VLC 3 gives a visualization no way to read the monitor's refresh rate,

@@ -201,6 +201,7 @@ static int    nbeats;
  * does: caller blocks of blk frames (0: random 64..4096, seeded), cut into
  * chunks of at most d.window frames and at 30 fps video-frame boundaries. */
 static double g_seek_at = -1; /* drive() calls tempo_seek at this audio time */
+static double g_every = 2;    /* drive() passes this to tempo_set_interval */
 static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned blk)
 {
     beat_detector_t d;
@@ -209,6 +210,7 @@ static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned 
     tempo_t *t = tempo_new((float)ws);
     CHECK(t != NULL);
     if (!t) return;
+    tempo_set_interval(t, g_every);
 
     unsigned long total = (unsigned long)(secs * rate), pos = 0, next_vframe = 0;
     float *buf = malloc(sizeof(float) * 4096 * ch);
@@ -721,6 +723,42 @@ static void test_tempo_seek(void)
         }
 }
 
+/* The estimate interval: 0.1 s follows a tempo change within seconds and
+ * stays steady and on the beat; 60 s keeps the first tempo for a minute. */
+static void test_tempo_interval(void)
+{
+    g_every = 0.1;
+    drive(44100, 2, 40, s_change, 1024);
+    double first140 = -1;
+    for (int i = 0; i < npush; i++)
+        if (push_t[i] > 20 && fabs(push_bpm[i] - 140) <= 1.5) { first140 = push_t[i]; break; }
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < npush; i++)
+        if (push_t[i] > 6 && push_t[i] < 20) {
+            if (push_bpm[i] < lo) lo = push_bpm[i];
+            if (push_bpm[i] > hi) hi = push_bpm[i];
+        }
+    int n;
+    double e = phase_err(32, 20, 60.0 / 140, &n);
+    printf("  every 0.1 s: 120 held as %.2f..%.2f, 140 from %.2f s, %d beats after 32 s, worst %.1f ms\n",
+           lo, hi, first140, n, e * 1000);
+    CHECK(lo >= 118.5 && hi <= 121.5);
+    CHECK(first140 > 20 && first140 < 28);
+    CHECK(fabs(bpm_at(40) - 140) <= 1.5);
+    CHECK(e <= 0.030);
+
+    g_every = 60;
+    drive(44100, 2, 40, s_change, 1024);
+    printf("  every 60 s: %.2f BPM at 19 s, %.2f at 40 s\n", bpm_at(19), bpm_at(40));
+    CHECK(fabs(bpm_at(19) - 120) <= 1.5);
+    CHECK(bpm_at(40) < 130); /* no estimate since ~6 s: the change is not taken yet */
+
+    g_every = 1e9;                        /* clamped to 60 */
+    drive(44100, 2, 12, s_kicks, 1024);
+    CHECK(fabs(bpm_at(12) - 120) <= 1.5);
+    g_every = 2;
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -747,6 +785,7 @@ int main(void)
     RUN(test_tempo_warmup_until_tempo);
     RUN(test_tempo_warmup_after_silence);
     RUN(test_tempo_seek);
+    RUN(test_tempo_interval);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }

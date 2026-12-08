@@ -7,7 +7,7 @@
 
 #define TEMPO_BUF_S     10.0   /* s of onset envelope kept */
 #define TEMPO_FIRST_S    5.0   /* first estimate after this much audio */
-#define TEMPO_EVERY_S    2.0   /* then one tempo estimate per this much audio ... */
+#define TEMPO_EVERY_S    2.0   /* then one tempo estimate per this much audio (default) ... */
 #define PHASE_EVERY_S   10.0   /* ... but a full-buffer phase refit only this often: the
                                   buffer must mostly hold the current phase to judge it */
 #define TEMPO_RETRY_S    1.0   /* until the first estimate succeeds, retry this often */
@@ -24,7 +24,7 @@
 #define TEMPO_FLUX_MAX   2.5f  /* ... and above this are capped (sound after silence) */
 #define TEMPO_CONF_LOCK  0.6f  /* periodicity score / envelope power to take a tempo ... */
 #define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
-#define TEMPO_MAX_MISSES 5     /* this many estimates in a row below KEEP (~10 s): no tempo */
+#define TEMPO_DROP_S    10.0   /* weak estimates in a row for about this long (at least 2): no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
 #define NUDGE_FREQ       0.025 /* ... and lengthens the period by this times the miss */
@@ -58,6 +58,8 @@ struct tempo {
     double nolock_s;    /* audio time without a tempo since the sound started */
     double sound_start; /* now_s when sound last started after TEMPO_REWARM_S of silence */
     double next_est;    /* audio time of the next estimate */
+    double every;       /* s between estimates once a tempo is held */
+    int    max_misses;  /* weak estimates in a row that drop the tempo */
     float  bpm;         /* live tempo, 60 / period; 0 if no tempo */
     float  est_bpm;     /* tempo set by the last estimate; nudges stay within +-4 % */
     float  pending;     /* an unconfirmed big change, 0 if none */
@@ -77,6 +79,17 @@ struct tempo {
 /* The flux of an onset lands in the window that ends after it, on average
  * half a window late; beat times are moved back by that much. */
 static double latency(const tempo_t *t) { return 0.5 * t->ws; }
+
+void tempo_set_interval(tempo_t *t, double every_s)
+{
+    if (!t)
+        return;
+    if (!(every_s >= 0.1)) every_s = 0.1; /* also catches NaN */
+    if (every_s > 60) every_s = 60;
+    t->every = every_s;
+    t->max_misses = (int)ceil(TEMPO_DROP_S / every_s - 1e-9);
+    if (t->max_misses < 2) t->max_misses = 2;
+}
 
 tempo_t *tempo_new(float window_s)
 {
@@ -102,6 +115,7 @@ tempo_t *tempo_new(float window_s)
     t->last_loud = -1e9;
     t->last_emit = -1e9;
     t->next_est = TEMPO_FIRST_S;
+    tempo_set_interval(t, TEMPO_EVERY_S);
     return t;
 }
 
@@ -394,7 +408,7 @@ static void estimate(tempo_t *t, double now_s)
         return;
     /* A tempo just taken must be confirmed by a second confident estimate. */
     if (!(conf >= (t->fresh ? TEMPO_CONF_LOCK : TEMPO_CONF_KEEP))) {
-        if (t->fresh || ++t->misses >= TEMPO_MAX_MISSES) {
+        if (t->fresh || ++t->misses >= t->max_misses) {
             t->bpm = t->est_bpm = 0;
             t->nolock_s = TEMPO_WARMUP_S; /* the beat went away: no warm-up */
             t->period = 0;
@@ -520,7 +534,7 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
 
     if (now_s >= t->next_est) {
         estimate(t, now_s);
-        double step = t->bpm > 0 && !t->fresh ? TEMPO_EVERY_S : TEMPO_RETRY_S;
+        double step = t->bpm > 0 && !t->fresh ? t->every : TEMPO_RETRY_S;
         while (t->next_est <= now_s) t->next_est += step;
     }
     if (t->relock_at > 0 && now_s >= t->relock_at) {

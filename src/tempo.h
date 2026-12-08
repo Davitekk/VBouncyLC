@@ -10,6 +10,10 @@ typedef struct tempo tempo_t;            /* opaque; tempo_new mallocs */
 tempo_t *tempo_new(float window_s);      /* window_s = detector window duration in s,
                                             5..100 ms; NULL if out of range or no memory */
 void     tempo_free(tempo_t *t);
+/* Seconds of audio between tempo estimates once a tempo is held, 0.1..60
+   (clamped; default 2). A tempo is dropped after weak estimates in a row for
+   about 10 s (at least 2 of them). Call before the first tempo_push. */
+void     tempo_set_interval(tempo_t *t, double every_s);
 /* One completed detector window ending at audio time now_s (s since start).
    Returns 1 and sets *beat_t if a grid beat falls in (prev now_s, now_s].
    now_s must not decrease between calls. */
