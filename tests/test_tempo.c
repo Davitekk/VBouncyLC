@@ -179,6 +179,7 @@ static float s_brown(double t)
 #define MAX_BEATS 1024
 static double push_t[MAX_PUSH * 2];
 static float  push_bpm[MAX_PUSH * 2];
+static int    push_warm[MAX_PUSH * 2]; /* tempo_warming_up after each push */
 static int    npush;
 static double beats[MAX_BEATS];
 static double beat_now[MAX_BEATS]; /* now_s of the push that emitted each beat */
@@ -228,6 +229,7 @@ static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned 
                 }
                 if (npush < MAX_PUSH * 2) {
                     push_t[npush] = now;
+                    push_warm[npush] = tempo_warming_up(t);
                     push_bpm[npush++] = tempo_bpm(t);
                 }
             }
@@ -298,6 +300,24 @@ static float bpm_max(void)
     for (int i = 0; i < npush; i++)
         if (push_bpm[i] > hi) hi = push_bpm[i];
     return hi;
+}
+
+/* Time of the last push still warming up (-1 if none), and whether warm-up
+ * ever came back after it first ended. */
+static double warm_end(int *came_back)
+{
+    double last = -1;
+    int ended = 0, back = 0;
+    for (int i = 0; i < npush; i++) {
+        if (push_warm[i]) {
+            last = push_t[i];
+            if (ended) back = 1;
+        } else {
+            ended = 1;
+        }
+    }
+    if (came_back) *came_back = back;
+    return last;
 }
 
 /* ---- tests ------------------------------------------------------------ */
@@ -460,9 +480,14 @@ static void test_tempo_first_estimate_retries(void)
 static void test_tempo_brown_noise(void)
 {
     drive(44100, 2, 30, s_brown, 1024);
-    printf("  max bpm %.2f, %d beats\n", bpm_max(), nbeats);
+    int back;
+    double w = warm_end(&back);
+    printf("  max bpm %.2f, %d beats, warm-up over at %.2f s%s\n", bpm_max(), nbeats, w,
+           back ? " but came back" : "");
     CHECK(bpm_max() == 0);
     CHECK(nbeats == 0);
+    CHECK(push_warm[0] == 1);
+    CHECK(w > 5 && w <= 15 && !back);
 }
 
 /* Speech: 130 Hz syllables, irregular, 3-6 per second, with pauses. */
@@ -476,9 +501,13 @@ static void test_tempo_speech(void)
         if (ev_rand() < 0.1) t += 0.6 * ev_rand();
     }
     drive(44100, 2, 30, s_events, 1024);
-    printf("  %d syllables: max bpm %.2f, %d beats\n", ev_n, bpm_max(), nbeats);
+    int back;
+    double w = warm_end(&back);
+    printf("  %d syllables: max bpm %.2f, %d beats, warm-up over at %.2f s%s\n", ev_n,
+           bpm_max(), nbeats, w, back ? " but came back" : "");
     CHECK(bpm_max() == 0);
     CHECK(nbeats == 0);
+    CHECK(w > 5 && w <= 15 && !back);
 }
 
 /* Classical-like: bass notes of random loudness at random times over a drone. */
@@ -611,6 +640,47 @@ static void test_tempo_dnb(void)
     dnb_run(48000, 0, 0.9f);
 }
 
+/* Clean kicks: warming up until the first estimate, then a tempo. */
+static void test_tempo_warmup_until_tempo(void)
+{
+    g_bpm = 120;
+    drive(44100, 2, 20, s_kicks, 1024);
+    double first = -1;
+    int bad = 0;
+    for (int i = 0; i < npush; i++) {
+        if (first < 0 && push_bpm[i] != 0) first = push_t[i];
+        if (first < 0 && !push_warm[i]) bad++;           /* gave up too early */
+        if (first >= 0 && (push_warm[i] || push_bpm[i] == 0)) bad++;
+    }
+    printf("  first bpm at %.2f s, %d pushes in the wrong state\n", first, bad);
+    CHECK(first > 0 && first <= 5.1);
+    CHECK(bad == 0);
+}
+
+/* Silence ends a "gave up" stretch: noise, 3 s silence, then kicks hop again
+ * (warm-up restarts) and lock. */
+static float s_noise_gap_kicks(double t)
+{
+    if (t < 20) return s_brown(t);
+    if (t < 23) return 0;
+    return kick_wave(fmod(t - 23, 0.5));
+}
+
+static void test_tempo_warmup_after_silence(void)
+{
+    drive(44100, 2, 35, s_noise_gap_kicks, 1024);
+    int warm_noise_end = 1, warm_restart = 0;
+    for (int i = 0; i < npush; i++) {
+        if (push_t[i] > 18 && push_t[i] < 20 && push_warm[i]) warm_noise_end = 0;
+        if (push_t[i] > 23 && push_t[i] < 24 && push_warm[i]) warm_restart = 1;
+    }
+    printf("  not warming at the end of the noise: %d, warming again after the gap: %d, "
+           "bpm %.2f at 35 s\n", warm_noise_end, warm_restart, bpm_at(35));
+    CHECK(warm_noise_end);
+    CHECK(warm_restart);
+    CHECK(fabs(bpm_at(35) - 120) <= 1.5);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -634,6 +704,8 @@ int main(void)
     RUN(test_tempo_pad_intro);
     RUN(test_tempo_drift);
     RUN(test_tempo_dnb);
+    RUN(test_tempo_warmup_until_tempo);
+    RUN(test_tempo_warmup_after_silence);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }

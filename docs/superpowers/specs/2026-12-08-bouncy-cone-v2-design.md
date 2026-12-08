@@ -91,7 +91,9 @@ starts), user-chosen colours or background, and a manual BPM override.
   - A refit keeps the phase within ±1/8 period of the current one unless another phase fits
     1.3× better on two refits in a row that agree. Four kicks in a row off the grid (not
     counting kicks near ¼, ½, ¾ of a period) trigger a refit on the last few periods.
-- **Silence:** if the bass energy stays below the v1 floor for more than 1 s, emit no beats.
+- **Silence:** if the bass energy stays below the v1 floor for more than 1 s, emit no beats
+  and make no estimates; after 2 s of silence, estimates use only the envelope since the sound
+  came back (a run of zeros would fake periodicity).
   The cone returns to C and rests. The tempo is kept, so it resumes cleanly.
 - **Output:** "a beat happens at audio time t" events, plus the current period. All of this is
   block-size independent, like v1.
@@ -113,7 +115,9 @@ starts), user-chosen colours or background, and a manual BPM override.
     the in-place bounce and while resting.
 - **Driver:** before the tempo is known, v1 detector beats drive the same loop, one move per
   detected beat, with the flight time set from the time since the previous beat, clamped to
-  0.25–0.8 s.
+  0.25–0.8 s. This warm-up lasts at most 10 s of audio after the sound starts (or starts
+  again after 2 s of silence); sound that yields no confident tempo by then (speech, noise)
+  leaves the cone at rest until a tempo is found, and so does a dropped tempo.
 - **Rest:** with no beats for more than one period plus 0.5 s, the cone finishes its move, goes
   back to C and rests upright.
 

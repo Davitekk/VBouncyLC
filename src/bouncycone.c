@@ -158,8 +158,9 @@ static void on_window(filter_t *p_filter, double now)
         msg_Dbg(p_filter, "tempo lost, no steady beat");
         sys->logged_bpm = 0;
     }
-    if (bpm == 0 && sys->beat.last_kick) {
-        /* No tempo yet: hop on the detector's own beats. */
+    if (bpm == 0 && sys->beat.last_kick && tempo_warming_up(sys->tempo)) {
+        /* No tempo yet, still warming up: hop on the detector's own beats.
+         * Sound that never yields a tempo (speech, noise) leaves the cone at rest. */
         double gap = now - sys->last_det_beat; /* +inf on the first one */
         if (gap < 0.25) gap = 0.25;
         if (gap > 0.8) gap = 0.8;

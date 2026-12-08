@@ -3,6 +3,7 @@
 #include "bounce.h"
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define TEMPO_BUF_S     10.0   /* s of onset envelope kept */
 #define TEMPO_FIRST_S    5.0   /* first estimate after this much audio */
@@ -13,7 +14,10 @@
 #define TEMPO_MAX_BPM  180.f
 #define TEMPO_STEADY     0.04f /* +-4 %: blend, confirm, or ignore as x2 / x1/2 */
 #define TEMPO_BLEND      0.3f  /* weight of a new estimate within +-4 % */
-#define TEMPO_SILENCE_S  1.0   /* no beats after this long below the floor */
+#define TEMPO_SILENCE_S  1.0   /* no beats or estimates after this long below the floor */
+#define TEMPO_WARMUP_S  10.0   /* sound without a tempo for this long: no more warm-up */
+#define TEMPO_REWARM_S   2.0   /* sound after this long a silence starts a new warm-up
+                                  and a fresh envelope for estimates */
 #define TEMPO_FLUX_MIN   0.15f /* log-energy rises below this are wobble, not onsets ... */
 #define TEMPO_FLUX_MAX   2.5f  /* ... and above this are capped (sound after silence) */
 #define TEMPO_CONF_LOCK  0.6f  /* periodicity score / envelope power to take a tempo ... */
@@ -45,6 +49,8 @@ struct tempo {
     float  e_prev;      /* previous window energy */
     double last_now;    /* now_s of the previous push */
     double last_loud;   /* now_s of the last window above the floor */
+    double nolock_s;    /* audio time without a tempo since the sound started */
+    double sound_start; /* now_s when sound last started after TEMPO_REWARM_S of silence */
     double next_est;    /* audio time of the next estimate */
     float  bpm;         /* live tempo, 60 / period; 0 if no tempo */
     float  est_bpm;     /* tempo set by the last estimate; nudges stay within +-4 % */
@@ -102,6 +108,11 @@ void tempo_free(tempo_t *t)
 }
 
 float tempo_bpm(const tempo_t *t) { return t ? t->bpm : 0; }
+
+int tempo_warming_up(const tempo_t *t)
+{
+    return t && t->bpm == 0 && t->nolock_s < TEMPO_WARMUP_S;
+}
 
 /* Vertex offset in (-0.5, 0.5) of the parabola through (-1,a) (0,b) (1,c). */
 static float parabolic(float a, float b, float c)
@@ -304,7 +315,17 @@ static void lock_phase(tempo_t *t, int n, int span, double now_s)
 
 static void estimate(tempo_t *t, double now_s)
 {
+    /* Nothing to estimate in silence (the tempo is kept). Otherwise use only
+     * the envelope since the sound started: a long run of zeros from a
+     * silence would bias every autocorrelation lag and fake confidence. */
+    if (now_s - t->last_loud > TEMPO_SILENCE_S)
+        return;
     int n = unroll(t);
+    int keep = (int)((now_s - t->sound_start) / t->ws) + 1;
+    if (keep < n) {
+        memmove(t->lin, t->lin + (n - keep), sizeof(float) * (size_t)keep);
+        n = keep;
+    }
     float mean = 0;
     for (int i = 0; i < n; i++) mean += t->lin[i];
     mean /= (float)(n ? n : 1);
@@ -336,6 +357,7 @@ static void estimate(tempo_t *t, double now_s)
     if (!(conf >= (t->fresh ? TEMPO_CONF_LOCK : TEMPO_CONF_KEEP))) {
         if (t->fresh || ++t->misses >= TEMPO_MAX_MISSES) {
             t->bpm = t->est_bpm = 0;
+            t->nolock_s = TEMPO_WARMUP_S; /* the beat went away: no warm-up */
             t->period = 0;
             t->pending = 0;
             t->have_grid = 0;
@@ -418,11 +440,19 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
     int loud = energy >= BC_BEAT_FLOOR;
     float flux = 0;
     if (loud) {
+        if (now_s - t->last_loud > TEMPO_REWARM_S) {
+            t->nolock_s = 0;          /* sound starts (again) after silence */
+            t->sound_start = now_s - t->ws;
+        }
         flux = logf(energy + 1e-6f) - logf(t->e_prev + 1e-6f);
         if (flux < TEMPO_FLUX_MIN) flux = 0;
         if (flux > TEMPO_FLUX_MAX) flux = TEMPO_FLUX_MAX;
         t->last_loud = now_s;
     }
+    /* Audio time without a tempo since the sound started, gaps shorter
+     * than TEMPO_REWARM_S (between syllables, words) included. */
+    if (t->bpm == 0 && now_s - t->last_loud <= TEMPO_REWARM_S && t->last_now > -1e8)
+        t->nolock_s += now_s - t->last_now;
     t->e_prev = energy;
     t->ring[t->head] = flux;
     t->head = (t->head + 1) % t->cap;

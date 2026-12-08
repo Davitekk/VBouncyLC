@@ -17,5 +17,11 @@ int      tempo_push(tempo_t *t, float energy, int kick, double now_s, double *be
 float    tempo_bpm(const tempo_t *t);    /* current grid tempo; 0 while there is none
                                             (before the first confident estimate, or
                                             after the beat is lost) */
+/* 1 while there is no tempo yet but the tracker is still trying for its first
+   one: less than 10 s of audio since the sound (above the detector floor)
+   started, or started again after 2 s of silence. 0 once a tempo is found, and
+   when the tracker gave up (sound without a steady beat: speech, noise) or
+   dropped a tempo. Callers may hop on raw detector kicks only while it is 1. */
+int      tempo_warming_up(const tempo_t *t);
 
 #endif
