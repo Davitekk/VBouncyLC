@@ -56,6 +56,14 @@ static float s_gap(double t)
     return kick_wave(fmod(t - 13, 0.5));
 }
 
+/* 120 BPM with a 15 s section at 100 BPM from 30 s. */
+static float s_bridge(double t)
+{
+    if (t < 30) return kick_wave(fmod(t, 0.5));
+    if (t < 45) return kick_wave(fmod(t - 30, 0.6));
+    return kick_wave(fmod(t - 45, 0.5));
+}
+
 static float s_hats(double t) { return hat_wave(fmod(t, 0.5)); }
 
 /* House/disco: 120 BPM kicks plus an 80 Hz bass hit on every offbeat. */
@@ -202,6 +210,7 @@ static int    nbeats;
  * chunks of at most d.window frames and at 30 fps video-frame boundaries. */
 static double g_seek_at = -1; /* drive() calls tempo_seek at this audio time */
 static double g_every = 2;    /* drive() passes this to tempo_set_interval */
+static int g_song;            /* drive() passes this to tempo_set_song_mode */
 static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned blk)
 {
     beat_detector_t d;
@@ -211,6 +220,7 @@ static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned 
     CHECK(t != NULL);
     if (!t) return;
     tempo_set_interval(t, g_every);
+    tempo_set_song_mode(t, g_song);
 
     unsigned long total = (unsigned long)(secs * rate), pos = 0, next_vframe = 0;
     float *buf = malloc(sizeof(float) * 4096 * ch);
@@ -759,6 +769,42 @@ static void test_tempo_interval(void)
     g_every = 2;
 }
 
+/* Whole-song mode keeps the tempo the song has had most: a short section at
+ * another tempo does not move it, and a lasting change wins once it has
+ * been heard for longer than the old tempo. */
+static void test_tempo_song_mode(void)
+{
+    g_song = 1;
+    drive(44100, 2, 60, s_bridge, 1024);
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < npush; i++)
+        if (push_t[i] > 6) {
+            if (push_bpm[i] < lo) lo = push_bpm[i];
+            if (push_bpm[i] > hi) hi = push_bpm[i];
+        }
+    int n;
+    double e = phase_err(52, 45, 0.5, &n);
+    printf("  bridge: song mode held %.2f..%.2f, %d beats after 52 s, worst %.1f ms\n",
+           lo, hi, n, e * 1000);
+    CHECK(lo >= 118.5 && hi <= 121.5);
+    CHECK(e <= 0.030);
+
+    drive(44100, 2, 80, s_change, 1024);
+    double first140 = -1;
+    for (int i = 0; i < npush; i++)
+        if (fabs(push_bpm[i] - 140) <= 1.5) { first140 = push_t[i]; break; }
+    printf("  120 -> 140 at 20 s: song mode %.2f at 40 s, 140 from %.1f s, %.2f at 80 s\n",
+           bpm_at(40), first140, bpm_at(80));
+    CHECK(fabs(bpm_at(40) - 120) <= 1.5);
+    CHECK(first140 > 40 && first140 < 60);
+    CHECK(fabs(bpm_at(80) - 140) <= 1.5);
+
+    g_song = 0;                           /* the normal mode follows the bridge */
+    drive(44100, 2, 60, s_bridge, 1024);
+    printf("  bridge, normal mode: %.2f at 44 s\n", bpm_at(44));
+    CHECK(fabs(bpm_at(44) - 100) <= 2);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -786,6 +832,7 @@ int main(void)
     RUN(test_tempo_warmup_after_silence);
     RUN(test_tempo_seek);
     RUN(test_tempo_interval);
+    RUN(test_tempo_song_mode);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }

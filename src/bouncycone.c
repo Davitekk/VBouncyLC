@@ -77,6 +77,11 @@ vlc_module_begin()
                          N_("How often, in seconds of music, the song's tempo is checked "
                             "again. Shorter follows tempo changes sooner; longer keeps the "
                             "beat steadier. Each check looks at the last 10 s of music"), false)
+    add_bool("bouncycone-tempo-song", false, N_("Use the song's main tempo"),
+             N_("Bounce to the tempo the song has had most so far, instead of the "
+                "latest one: short sections at another tempo don't change it. It "
+                "settles in the first 10-20 s, since the song is only heard as it plays"),
+             false)
     add_float_with_range("bouncycone-blur-strength", 1.0, 0.25, 4.0,
                          N_("Motion blur strength"),
                          N_("How long a trail the blur leaves: 1 is half a frame at 60 fps, "
@@ -498,6 +503,7 @@ static int Open(vlc_object_t *obj)
     beat_init(&sys->beat, sys->rate);
     sys->tempo = tempo_new((float)sys->beat.window / (float)sys->rate);
     tempo_set_interval(sys->tempo, var_InheritFloat(p_filter, "bouncycone-tempo-every"));
+    tempo_set_song_mode(sys->tempo, var_InheritBool(p_filter, "bouncycone-tempo-song"));
     sys->dance = dance_new(&layout);
     if (!sys->tempo || !sys->dance)
         goto error_img;

@@ -88,6 +88,7 @@ Visualizations → Bouncy Cone**:
 | Motion blur | off | Blur the cone along its motion, like a camera |
 | Motion blur strength | 1.0 (0.25 to 4) | Length of the blur trail: 1 is half a frame at 60 fps, 4 is two frames |
 | Tempo check interval (s) | 2 (0.1 to 60) | How often the song's tempo is checked again. Shorter follows tempo changes sooner, longer keeps the beat steadier. Each check looks at the last 10 s of music, so a new tempo still takes a few seconds to show |
+| Use the song's main tempo | off | Bounce to the tempo the song has had most so far instead of the latest one, so short sections at another tempo don't change it. VLC only hears the song as it plays, so it settles in the first 10 to 20 seconds |
 
 > **About high frame rates:** setting the frame rate above 60 usually does **not** give you
 > that many frames on screen. VLC 3 shows a new picture only once the previous one has

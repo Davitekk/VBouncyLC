@@ -157,6 +157,7 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 | `bouncycone-blur` | Motion blur | on/off | off |
 | `bouncycone-blur-strength` | Motion blur strength | 0.25–4 | 1.0 |
 | `bouncycone-tempo-every` | Tempo check interval (s) | 0.1–60 | 2 |
+| `bouncycone-tempo-song` | Use the song's main tempo | on/off | off |
 
 - **Tempo check interval** (v1.1, asked for by the user): the 2 s estimate interval is a
   setting. A tempo is dropped after weak estimates in a row for about 10 s (at least 2), so
@@ -164,6 +165,14 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
   estimate still reads the last 10 s of onsets, so even at 0.1 s a tempo change shows after
   ~4–5 s (tested: 120 → 140 BPM taken 4.6 s after the change). CPU cost at 0.1 s is
   negligible.
+- **Song's main tempo** (v1.1, asked for by the user as "the most used BPM of the whole
+  song"): a visualization only hears the song as it plays, so the whole song cannot be
+  analysed up front. Instead every confident estimate is tallied in 0.25 BPM steps
+  (60–180), and the tempo used is the busiest step with its two neighbours (their mean
+  estimate). It replaces the latest estimate in the usual rules (blend is skipped, a switch
+  still needs two estimates). The tally lives as long as the track (seeks keep it). Tested:
+  a 15 s bridge at 100 BPM in a 120 BPM song leaves it at 120; a lasting 120 → 140 change
+  is taken once 140 has played longer than 120.
 
 - **Frame rate** (added after v2, asked for by the user for a 180 Hz monitor): frames were
   fixed at 30 fps. VLC 3 gives a visualization no way to read the monitor's refresh rate,

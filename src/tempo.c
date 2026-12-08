@@ -24,6 +24,8 @@
 #define TEMPO_FLUX_MAX   2.5f  /* ... and above this are capped (sound after silence) */
 #define TEMPO_CONF_LOCK  0.6f  /* periodicity score / envelope power to take a tempo ... */
 #define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
+#define SONG_BIN      0.25f  /* whole-song mode: tempo tally in steps of this many BPM */
+#define SONG_BINS     481    /* 60..180 BPM */
 #define TEMPO_DROP_S    10.0   /* weak estimates in a row for about this long (at least 2): no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
@@ -74,11 +76,42 @@ struct tempo {
     double cand;        /* ... this far (in periods, [0, 1)) after the grid */
     double relock_at;   /* after a seek: refit the phase at this audio time, 0 if none */
     double next_phase;  /* audio time of the next full-buffer phase refit */
+    int    song;        /* whole-song mode: use the most common estimate so far */
+    float  song_n[SONG_BINS];   /* confident estimates per tempo step ... */
+    double song_sum[SONG_BINS]; /* ... and their sum, for the exact value */
 };
 
 /* The flux of an onset lands in the window that ends after it, on average
  * half a window late; beat times are moved back by that much. */
 static double latency(const tempo_t *t) { return 0.5 * t->ws; }
+
+void tempo_set_song_mode(tempo_t *t, int on)
+{
+    if (t)
+        t->song = !!on;
+}
+
+/* Count a confident estimate and return the song's most common tempo so
+ * far: the busiest tempo step with its two neighbours, as their mean. */
+static float song_tempo(tempo_t *t, float est)
+{
+    int k = (int)lroundf((est - TEMPO_MIN_BPM) / SONG_BIN);
+    if (k < 0) k = 0;
+    if (k >= SONG_BINS) k = SONG_BINS - 1;
+    t->song_n[k] += 1;
+    t->song_sum[k] += est;
+    int best = k;
+    float best_n = 0;
+    for (int i = 0; i < SONG_BINS; i++) {
+        float c = t->song_n[i] + (i > 0 ? t->song_n[i - 1] : 0)
+                + (i + 1 < SONG_BINS ? t->song_n[i + 1] : 0);
+        if (c > best_n) { best_n = c; best = i; }
+    }
+    double n = 0, sum = 0;
+    for (int i = best - 1; i <= best + 1; i++)
+        if (i >= 0 && i < SONG_BINS) { n += t->song_n[i]; sum += t->song_sum[i]; }
+    return n > 0 ? (float)(sum / n) : est;
+}
 
 void tempo_set_interval(tempo_t *t, double every_s)
 {
@@ -425,13 +458,15 @@ static void estimate(tempo_t *t, double now_s)
     int weak = t->misses > 0 && conf >= TEMPO_CONF_LOCK;
     t->misses = 0;
     t->fresh = 0;
+    if (t->song)
+        est = song_tempo(t, est); /* the song's most common tempo stands in for this one */
 
     if (t->bpm == 0) {
         t->bpm = est;
         t->pending = 0;
         t->fresh = 1;
     } else if (near_ratio(est, t->bpm, 1.f)) {
-        t->bpm = (1.f - TEMPO_BLEND) * t->bpm + TEMPO_BLEND * est;
+        t->bpm = t->song ? est : (1.f - TEMPO_BLEND) * t->bpm + TEMPO_BLEND * est;
         t->pending = 0;
     } else if (near_ratio(est, t->bpm, 2.f) || near_ratio(est, t->bpm, 0.5f)) {
         t->pending = 0; /* octave error: ignore */

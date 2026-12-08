@@ -14,6 +14,10 @@ void     tempo_free(tempo_t *t);
    (clamped; default 2). A tempo is dropped after weak estimates in a row for
    about 10 s (at least 2 of them). Call before the first tempo_push. */
 void     tempo_set_interval(tempo_t *t, double every_s);
+/* Whole-song mode (off by default): instead of the latest estimate, use the
+   tempo the song has had most often so far, counted over every confident
+   estimate since tempo_new (seeks included). Call before the first push. */
+void     tempo_set_song_mode(tempo_t *t, int on);
 /* One completed detector window ending at audio time now_s (s since start).
    Returns 1 and sets *beat_t if a grid beat falls in (prev now_s, now_s].
    now_s must not decrease between calls. */
