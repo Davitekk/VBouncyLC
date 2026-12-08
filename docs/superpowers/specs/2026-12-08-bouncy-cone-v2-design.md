@@ -150,19 +150,25 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 ### Settings (VLC module options, read once when the visualization starts)
 | Option | Label | Range | Default |
 |---|---|---|---|
-| `bouncycone-intensity` | Bounce intensity | 0.25–2.0 | 1.0 |
+| `bouncycone-intensity` | Bounce intensity | 0.25–10 (was 2.0; raised at the user's request, the fit guard caps the hop at the frame top) | 1.0 |
 | `bouncycone-size` | Cone size (%) | 50–200 | 100 |
 | `bouncycone-dance` | Dance left and right | on/off | **off** |
-| `bouncycone-fps` | Frame rate | 24–240 | 60 |
+| `bouncycone-fps` | Frame rate | 24–120 | 60 |
 | `bouncycone-blur` | Motion blur | on/off | off |
+| `bouncycone-blur-strength` | Motion blur strength | 0.25–4 | 1.0 |
 
 - **Frame rate** (added after v2, asked for by the user for a 180 Hz monitor): frames were
   fixed at 30 fps. VLC 3 gives a visualization no way to read the monitor's refresh rate,
   so it is a setting. Cost grows with it: in a headless test at 180 fps, drawing took
   ~1.3 ms a frame and VLC's own video thread ~3.8 ms a frame moving the 1440×1080 picture.
-- **Motion blur** (same request): each frame averages the cone over the last half frame
-  (a 180° shutter), with one copy per ~2 px of motion, at most 8, so a still cone costs
-  nothing extra and fast frames stay cheap.
+  On the user's 180 Hz screen, 180 fps looked like ~40: VLC 3's video thread shows a picture
+  only once the previous one is drawn (texture upload + waiting for vsync) plus 4 ms of slack
+  (`VOUT_MWAIT_TOLERANCE`), and skips to the next one silently when it is already due. The
+  range is capped at 120; the user found 60 fps with motion blur much smoother.
+- **Motion blur** (same request): each frame averages the cone over the last
+  `strength / 120` s (strength 1 = half a frame at 60 fps), with one copy per ~2 px of
+  motion, at most 12, so a still cone costs nothing extra. The dance only moves forward in
+  time, so the plugin keeps a pose every ms over the blur length and reads the past from it.
 
 - They appear under Preferences → All → Audio → Visualizations → Bouncy Cone.
 - They can also be set on the command line, for example `--bouncycone-intensity=1.5`.

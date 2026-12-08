@@ -60,11 +60,12 @@ Visualizations → Bouncy Cone**:
 
 | Setting | Default | What it does |
 | --- | --- | --- |
-| Bounce intensity | 1.0 (0.25 to 2.0) | How high the cone hops and how wide it dances |
+| Bounce intensity | 1.0 (0.25 to 10) | How high the cone hops and how wide it dances. The cone always stays in the picture, so past about 3 (at the default size) it is already hopping to the top |
 | Cone size (%) | 100 (50 to 200) | Cone size relative to VLC's own centred cone |
 | Dance left and right | off | Hop in a V between the centre and both sides instead of bouncing in place |
-| Frame rate | 60 (24 to 240) | Frames per second. Set it to your monitor's refresh rate (144, 180...) for the smoothest bounce; higher costs more CPU |
+| Frame rate | 60 (24 to 120) | Frames per second. VLC 3 often cannot show more than about 60 and skips frames above that, so 60 with motion blur usually looks smoother |
 | Motion blur | off | Blur the cone along its motion, like a camera |
+| Motion blur strength | 1.0 (0.25 to 4) | Length of the blur trail: 1 is half a frame at 60 fps, 4 is two frames |
 
 Or from the command line:
 

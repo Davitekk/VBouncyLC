@@ -49,7 +49,7 @@ dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dan
     if (size_pct < 50) size_pct = 50;
     if (size_pct > 200) size_pct = 200;
     if (!(intensity >= 0.25f)) intensity = 0.25f;
-    if (intensity > 2.f) intensity = 2.f;
+    if (intensity > 10.f) intensity = 10.f;
 
     dance_layout_t l;
     l.cone_h = 0.13f * BC_FRAME_H * (float)size_pct / 100.f;

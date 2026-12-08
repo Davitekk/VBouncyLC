@@ -36,7 +36,10 @@
 #define BC_W BC_FRAME_W
 #define BC_H BC_FRAME_H
 #define BC_BG 0x000000
-#define BC_BLUR_MAX 8   /* most cone copies averaged into one blurred frame */
+#define BC_BLUR_MAX 12  /* most cone copies averaged into one blurred frame */
+#define BC_SHUTTER  (1.0 / 120) /* blur length at strength 1, s: half a frame at 60 fps */
+#define BC_HIST     128 /* pose history for blur, one entry per ms (>= 4 x BC_SHUTTER) */
+#define BC_HIST_DT  0.001
 
 static int  Open(vlc_object_t *);
 static void Close(vlc_object_t *);
@@ -49,7 +52,7 @@ vlc_module_begin()
     set_capability("visualization", 0)
     set_callbacks(Open, Close)
     add_shortcut("bouncycone")
-    add_float_with_range("bouncycone-intensity", 1.0, 0.25, 2.0,
+    add_float_with_range("bouncycone-intensity", 1.0, 0.25, 10.0,
                          N_("Bounce intensity"),
                          N_("How high the cone hops and how wide it dances"), false)
     add_integer_with_range("bouncycone-size", 100, 50, 200,
@@ -58,13 +61,17 @@ vlc_module_begin()
     add_bool("bouncycone-dance", false, N_("Dance left and right"),
              N_("Hop in a V between the centre and both sides instead of bouncing in place"),
              false)
-    add_integer_with_range("bouncycone-fps", 60, 24, 240,
+    add_integer_with_range("bouncycone-fps", 60, 24, 120,
                            N_("Frame rate"),
-                           N_("Frames per second. Set it to your monitor's refresh rate "
-                              "(for example 144 or 180) for the smoothest bounce; "
-                              "higher costs more CPU"), false)
+                           N_("Frames per second. VLC 3 often cannot show more than about "
+                              "60: above that it skips frames and the bounce looks choppier. "
+                              "Motion blur makes 60 look smoother instead"), false)
     add_bool("bouncycone-blur", false, N_("Motion blur"),
              N_("Blur the cone along its motion, like a camera"), false)
+    add_float_with_range("bouncycone-blur-strength", 1.0, 0.25, 4.0,
+                         N_("Motion blur strength"),
+                         N_("How long a trail the blur leaves: 1 is half a frame at 60 fps, "
+                            "4 is two frames"), false)
 vlc_module_end()
 
 struct filter_sys_t {
@@ -84,6 +91,9 @@ struct filter_sys_t {
     uint64_t        next_vframe; /* index of the next video frame to draw */
     unsigned        fps;
     bool            blur;
+    double          shutter;     /* blur length, s */
+    struct { double t; dance_pose_t p; } hist[BC_HIST]; /* poses, oldest first in ring */
+    unsigned        hist_head, hist_n;
     atomic_bool     seeked;      /* set by Flush, taken by the worker */
 };
 
@@ -136,6 +146,54 @@ static const rgba_image_t *pick_img(const filter_sys_t *sys, float h)
     return h < (float)sys->img.h / 3.f ? &sys->img_half : &sys->img;
 }
 
+static void hist_push(filter_sys_t *sys, double t, dance_pose_t p)
+{
+    unsigned i = (sys->hist_head + sys->hist_n) % BC_HIST;
+    if (sys->hist_n == BC_HIST)
+        sys->hist_head = (sys->hist_head + 1) % BC_HIST;
+    else
+        sys->hist_n++;
+    sys->hist[i].t = t;
+    sys->hist[i].p = p;
+}
+
+/* Advance the dance to t, keeping a pose every ms over the last shutter time
+ * (the dance only moves forward, so the blur reads its past from here). */
+static dance_pose_t sample_poses(filter_sys_t *sys, double t)
+{
+    double from = t - sys->shutter - BC_HIST_DT;
+    if (sys->hist_n) {
+        double last = sys->hist[(sys->hist_head + sys->hist_n - 1) % BC_HIST].t;
+        if (last + BC_HIST_DT > from)
+            from = last + BC_HIST_DT;
+    }
+    for (double u = from; u < t; u += BC_HIST_DT)
+        hist_push(sys, u, dance_pose(sys->dance, u));
+    dance_pose_t p = dance_pose(sys->dance, t);
+    hist_push(sys, t, p);
+    return p;
+}
+
+/* Pose at time u, linear between history entries (the oldest one before it). */
+static dance_pose_t pose_at(const filter_sys_t *sys, double u)
+{
+    unsigned k = sys->hist_n;
+    while (k > 1 && sys->hist[(sys->hist_head + k - 2) % BC_HIST].t > u)
+        k--;
+    const dance_pose_t *b = &sys->hist[(sys->hist_head + k - 1) % BC_HIST].p;
+    if (k < 2)
+        return *b;
+    double tb = sys->hist[(sys->hist_head + k - 1) % BC_HIST].t;
+    double ta = sys->hist[(sys->hist_head + k - 2) % BC_HIST].t;
+    const dance_pose_t *a = &sys->hist[(sys->hist_head + k - 2) % BC_HIST].p;
+    float f = tb > ta ? (float)((u - ta) / (tb - ta)) : 1.f;
+    if (f < 0) f = 0;
+    if (f > 1) f = 1;
+    return (dance_pose_t){ a->x + (b->x - a->x) * f, a->y + (b->y - a->y) * f,
+                           a->w + (b->w - a->w) * f, a->h + (b->h - a->h) * f,
+                           a->angle + (b->angle - a->angle) * f };
+}
+
 static void render(filter_sys_t *sys, mtime_t date, double t)
 {
     picture_t *pic = vout_GetPicture(sys->p_vout);
@@ -146,10 +204,8 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
     unsigned pitch = pic->p[0].i_pitch / 4;
 
     draw_clear(fb, BC_W, BC_H, pitch, BC_BG);
-    dance_pose_t p0 = { 0, 0, 0, 0, 0 };
-    if (sys->blur) /* shutter open for the last half frame */
-        p0 = dance_pose(sys->dance, t - 0.5 / sys->fps);
-    dance_pose_t p = dance_pose(sys->dance, t);
+    dance_pose_t p = sys->blur ? sample_poses(sys, t) : dance_pose(sys->dance, t);
+    dance_pose_t p0 = sys->blur ? pose_at(sys, t - sys->shutter) : p;
 
     /* One copy per ~2 px of motion over the shutter time: none at rest. */
     int n = 1;
@@ -164,14 +220,9 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
         blit_pose_t poses[BC_BLUR_MAX];
         const rgba_image_t *imgs[BC_BLUR_MAX];
         for (int i = 0; i < n; i++) {
-            float k = (float)i / (float)(n - 1);
-            blit_pose_t *q = &poses[i];
-            q->bx = p0.x + (p.x - p0.x) * k;
-            q->by = p0.y + (p.y - p0.y) * k;
-            q->dw = p0.w + (p.w - p0.w) * k;
-            q->dh = p0.h + (p.h - p0.h) * k;
-            q->angle = p0.angle + (p.angle - p0.angle) * k;
-            imgs[i] = pick_img(sys, q->dh);
+            dance_pose_t d = pose_at(sys, t - sys->shutter * (n - 1 - i) / (n - 1));
+            poses[i] = (blit_pose_t){ d.x, d.y, d.w, d.h, d.angle };
+            imgs[i] = pick_img(sys, d.h);
         }
         if (draw_blit_blur(fb, BC_W, BC_H, pitch, imgs, poses, n) != 0)
             n = 1; /* no memory: draw it sharp */
@@ -323,14 +374,18 @@ static int Open(vlc_object_t *obj)
     /* Settings are read once per track (the filter is rebuilt for each). */
     float intensity = var_InheritFloat(p_filter, "bouncycone-intensity");
     if (!(intensity >= 0.25f)) intensity = 0.25f; /* also catches NaN */
-    if (intensity > 2.f) intensity = 2.f;
+    if (intensity > 10.f) intensity = 10.f;
     int64_t size = var_InheritInteger(p_filter, "bouncycone-size");
     if (size < 50) size = 50;
     if (size > 200) size = 200;
     bool dance = var_InheritBool(p_filter, "bouncycone-dance");
     int64_t fps = var_InheritInteger(p_filter, "bouncycone-fps");
-    sys->fps = fps < 24 ? 24 : fps > 240 ? 240 : (unsigned)fps;
+    sys->fps = fps < 24 ? 24 : fps > 120 ? 120 : (unsigned)fps;
     sys->blur = var_InheritBool(p_filter, "bouncycone-blur");
+    float strength = var_InheritFloat(p_filter, "bouncycone-blur-strength");
+    if (!(strength >= 0.25f)) strength = 0.25f; /* also catches NaN */
+    if (strength > 4.f) strength = 4.f;
+    sys->shutter = strength * BC_SHUTTER;
 
     dance_layout_t layout = dance_layout((float)sys->img.w / (float)sys->img.h,
                                          (int)size, intensity, dance);

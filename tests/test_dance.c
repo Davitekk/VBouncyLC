@@ -123,7 +123,7 @@ static void test_layout_fit_extremes(void)
 {
     const float aspects[] = { 0.8f, 1.0f };
     const int sizes[] = { 50, 100, 200 };
-    const float intens[] = { 0.25f, 1.f, 2.f };
+    const float intens[] = { 0.25f, 1.f, 2.f, 5.f, 10.f };
     double bt[14], bp[14];
     for (int k = 0; k < 14; k++) { bt[k] = 0.5 * k; bp[k] = 0.5; }
     for (int dn = 0; dn <= 1; dn++)
