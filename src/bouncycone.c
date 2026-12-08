@@ -31,6 +31,7 @@
 #define BC_W 640
 #define BC_H 480
 #define BC_BG 0x101820
+#define BC_FPS 30
 
 static int  Open(vlc_object_t *);
 static void Close(vlc_object_t *);
@@ -54,7 +55,8 @@ struct filter_sys_t {
     cone_phys_t     phys;
     unsigned        channels;
     unsigned        rate;
-    float           since_frame;
+    uint64_t        audio_pos;   /* audio frames processed */
+    uint64_t        next_vframe; /* index of the next video frame to draw */
 };
 
 static int load_icon(filter_t *p_filter, rgba_image_t *img)
@@ -134,27 +136,31 @@ static void *Thread(void *data)
         block_t *block = block_FifoGet(sys->fifo); /* cancellation point */
         int canc = vlc_savecancel();
 
-        /* Work in chunks of at most 1024 frames (what the beat detector is
-         * tuned for), so big blocks still give 30 fps and fine physics. */
+        /* Video frames are paced by audio time: frame k is drawn once
+         * k/30 s of audio has gone through, whatever the sample rate or
+         * block size. Chunks also stay within one analysis window so the
+         * physics steps no coarser than it is tuned for. */
         const float *samples = (const float *)block->p_buffer;
         unsigned total = block->i_nb_samples;
         for (unsigned off = 0; off < total; ) {
-            unsigned n = total - off < 1024 ? total - off : 1024;
+            uint64_t frame_at = sys->next_vframe * sys->rate / BC_FPS;
+            unsigned n = total - off;
+            if (frame_at > sys->audio_pos && frame_at - sys->audio_pos < n)
+                n = (unsigned)(frame_at - sys->audio_pos);
+            if (n > sys->beat.window)
+                n = sys->beat.window;
+
             float strength = beat_feed(&sys->beat,
                                        samples + (size_t)off * sys->channels,
                                        n, sys->channels);
             if (strength > 0)
                 phys_kick(&sys->phys, strength);
-            float dt = (float)n / (float)sys->rate;
-            phys_step(&sys->phys, dt);
+            phys_step(&sys->phys, (float)n / (float)sys->rate);
             off += n;
+            sys->audio_pos += n;
 
-            sys->since_frame += dt;
-            if (sys->since_frame >= 1.f / 30.f) {
-                /* keep the remainder so we average 30 fps; drop any backlog */
-                sys->since_frame -= 1.f / 30.f;
-                if (sys->since_frame >= 1.f / 30.f)
-                    sys->since_frame = 0;
+            if (sys->audio_pos >= frame_at) {
+                sys->next_vframe++;
                 render(sys, block->i_pts + (mtime_t)off * CLOCK_FREQ / sys->rate);
             }
         }
@@ -171,6 +177,12 @@ static block_t *DoWork(filter_t *p_filter, block_t *in)
     if (dup)
         block_FifoPut(p_filter->p_sys->fifo, dup);
     return in;
+}
+
+/* After a seek, drop blocks still queued with pre-seek dates. */
+static void Flush(filter_t *p_filter)
+{
+    block_FifoEmpty(p_filter->p_sys->fifo);
 }
 
 static int Open(vlc_object_t *obj)
@@ -213,7 +225,8 @@ static int Open(vlc_object_t *obj)
 
     beat_init(&sys->beat, sys->rate);
     phys_init(&sys->phys);
-    sys->since_frame = 1.f; /* draw the first frame right away */
+    sys->audio_pos = 0;
+    sys->next_vframe = 0; /* frame 0 is drawn after the first chunk */
 
     sys->fifo = block_FifoNew();
     if (!sys->fifo)
@@ -226,6 +239,7 @@ static int Open(vlc_object_t *obj)
     }
 
     p_filter->pf_audio_filter = DoWork;
+    p_filter->pf_flush = Flush;
     return VLC_SUCCESS;
 
 error_img:
