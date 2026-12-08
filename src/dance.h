@@ -2,9 +2,10 @@
 #ifndef DANCE_H
 #define DANCE_H
 
-/* Layout and choreography in the 640x480 frame (y down). Pure C, no VLC. */
-#define BC_FRAME_W 640
-#define BC_FRAME_H 480
+/* Layout and choreography in the 1440x1080 frame (y down). Pure C, no VLC.
+ * The frame is large so VLC scales it down to the window, not up: a sharp cone. */
+#define BC_FRAME_W 1440
+#define BC_FRAME_H 1080
 #define BC_MARGIN    8
 
 typedef struct {

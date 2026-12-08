@@ -7,6 +7,7 @@
 #define PI 3.14159265358979323846
 #define DEG (PI / 180.0)
 #define DT (1.0 / 240.0)
+#define MAX_STEP (15.0 * BC_FRAME_H / 480) /* largest allowed jump between 240 Hz samples, px (15 px at 480) */
 static int failures;
 #define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
 
@@ -58,10 +59,10 @@ static double margin_of(dance_pose_t p)
 static void test_layout_default(void)
 {
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
-    CHECK(fabsf(l.cone_h - 62.4f) <= 0.5f);
+    CHECK(fabsf(l.cone_h - 0.13f * BC_FRAME_H) <= 0.5f);
     CHECK(fabsf(l.cone_w - l.cone_h * 0.85f) < 1e-3f);
-    CHECK(l.cx == 320.f);
-    CHECK(fabsf(l.cy - (240.f + l.cone_h / 2)) < 0.5f);
+    CHECK(l.cx == BC_FRAME_W / 2.f);
+    CHECK(fabsf(l.cy - (BC_FRAME_H / 2.f + l.cone_h / 2)) < 0.5f);
     CHECK(fabsf(l.spread - 2 * l.cone_w) < 1e-3f);
     CHECK(fabsf(l.rise - 0.5f * l.cone_h) < 1e-3f);
     CHECK(fabsf(l.apex - 0.8f * l.cone_h) < 1e-3f);
@@ -130,7 +131,7 @@ static void test_layout_fit_extremes(void)
             for (int s = 0; s < 3; s++)
                 for (int i = 0; i < 3; i++) {
                     dance_layout_t l = dance_layout(aspects[a], sizes[s], intens[i], dn);
-                    float h = 0.13f * 480.f * sizes[s] / 100.f;
+                    float h = 0.13f * BC_FRAME_H * sizes[s] / 100.f;
                     CHECK(fabsf(l.cone_h - h) < 1e-3f);
                     CHECK(fabsf(l.cone_w - h * aspects[a]) < 1e-3f);
                     CHECK(l.squash_max >= 1.f && l.squash_max <= 1.7f);
@@ -152,8 +153,8 @@ static void test_dance_v_sequence(void)
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
     dance_t *d = dance_new(&l);
     beats_regular(d, 7);
-    const float ex[6] = { -1, -1, 0, 1, 1, 0 };
-    const float ey[6] = { 1, 1, 0, 1, 1, 0 };
+    const float ex[6] = { -1, 0, 1, 0, -1, 0 };
+    const float ey[6] = { 1, 0, 1, 0, 1, 0 };
     for (int k = 0; k < 6; k++) {
         dance_pose_t p = dance_pose(d, 0.5 * (k + 1));
         CHECK(fabsf((p.x - l.cx) - ex[k] * l.spread) <= 0.5f);
@@ -167,7 +168,7 @@ static void test_dance_lands_on_beat(void)
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
     dance_t *d = dance_new(&l);
     beats_regular(d, 7);
-    const float ey[6] = { 1, 1, 0, 1, 1, 0 };
+    const float ey[6] = { 1, 0, 1, 0, 1, 0 };
     for (int k = 0; k < 6; k++) {
         double t = 0.5 * (k + 1);
         float spot_y = l.cy - ey[k] * l.rise;
@@ -187,11 +188,14 @@ static void test_dance_tilt(void)
     dance_pose_t p = dance_pose(d, 0.075 + 0.2125);
     CHECK(p.angle < -0.1f);
     CHECK(p.angle >= -15 * DEG - 1e-3);
+    /* L -> C and C -> R lean right, R -> C leans left */
     p = dance_pose(d, 0.5 + 0.2875);
-    CHECK(fabs(p.angle) < 2 * DEG);
-    /* C -> R leans right */
-    p = dance_pose(d, 1.5 + 0.2875);
     CHECK(p.angle > 0.1f);
+    p = dance_pose(d, 1.0 + 0.2875);
+    CHECK(p.angle > 0.1f);
+    p = dance_pose(d, 1.5 + 0.2875);
+    CHECK(p.angle < -0.1f);
+    CHECK(p.angle >= -15 * DEG - 1e-3);
     dance_free(d);
 }
 
@@ -230,7 +234,7 @@ static void test_dance_rest(void)
 {
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
     dance_t *d = dance_new(&l);
-    beats_regular(d, 2);
+    beats_regular(d, 1);                /* one hop to L, then rest: hop back to C */
     dance_pose_t p = {0};
     for (double t = 0; t <= 2.5 + 1e-9; t += DT)
         p = dance_pose(d, t);
@@ -274,7 +278,7 @@ static void test_dance_continuous(void)
         cont_ctx c = {0};
         drive(d, bt, bp, 7, 5.0, cont_sample, &c);
         CHECK(!c.nan);
-        CHECK(c.jump < 15);
+        CHECK(c.jump < MAX_STEP);
         if (c.jump > max_jump) max_jump = c.jump;
         dance_free(d);
     }
@@ -300,13 +304,13 @@ static double sample_jump(dance_t *d, double t0, double t1, dance_pose_t *last)
 static void test_dance_late_beat(void)
 {
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
-    /* 80 ms late, period 0.25, on the C -> R move */
+    /* 80 ms late, period 0.25, on the R -> C move */
     dance_t *d = dance_new(&l);
     beats_regular(d, 3);
     double j = sample_jump(d, 0, 1.58, NULL);
     dance_beat(d, 1.5, 0.25);
     j = fmax(j, sample_jump(d, 1.58, 3.5, NULL));
-    CHECK(j < 15);
+    CHECK(j < MAX_STEP);
     if (j > max_jump) max_jump = j;
     dance_free(d);
     /* very stale: a beat dated 1 s in the past */
@@ -315,7 +319,7 @@ static void test_dance_late_beat(void)
     j = sample_jump(d, 0, 2.5, NULL);
     dance_beat(d, 1.5, 0.5);
     j = fmax(j, sample_jump(d, 2.5, 4.5, NULL));
-    CHECK(j < 15);
+    CHECK(j < MAX_STEP);
     if (j > max_jump) max_jump = j;
     dance_free(d);
 }
@@ -324,13 +328,13 @@ static void test_dance_rest_before_pose(void)
 {
     dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
     dance_t *d = dance_new(&l);
-    beats_regular(d, 2);
-    sample_jump(d, 0, 1.2, NULL);     /* cone at L, rest (1.5) not reached yet */
+    beats_regular(d, 1);
+    sample_jump(d, 0, 0.8, NULL);     /* cone at L, rest (1.0) not reached yet */
     dance_beat(d, 3.0, 0.5);
     dance_pose_t p = dance_pose(d, 3.0);
     CHECK(fabsf(p.x - l.cx) <= 0.5f && fabsf(p.y - l.cy) <= 0.5f);
     double j = sample_jump(d, 3.0, 3.5, &p);
-    CHECK(j < 15);
+    CHECK(j < MAX_STEP);
     CHECK(fabsf(p.x - (l.cx - l.spread)) <= 0.5f);
     CHECK(fabsf(p.y - (l.cy - l.rise)) <= 0.5f);
     dance_free(d);

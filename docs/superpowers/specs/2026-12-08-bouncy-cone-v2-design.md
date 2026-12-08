@@ -15,7 +15,7 @@ dance in a **V pattern** between the centre and the two sides, and to have a set
 2. **Size and place by default.** At default settings the resting cone matches VLC's idle cone
    in the user's screenshot: centred in the picture, about **13 % of the picture height**, on
    a **black** background.
-3. **V-dance**, one move per beat, in a 6-beat loop (decided, see below), as an **opt-in setting**.
+3. **V-dance**, one move per beat, in a 4-beat loop (decided, see below), as an **opt-in setting**.
    **By default the cone just bounces in place at the centre** on every beat (decided by the user).
 4. **Settings** in Preferences → All → Audio → Visualizations → Bouncy Cone:
    **Bounce intensity** and **Cone size**.
@@ -50,11 +50,12 @@ starts), user-chosen colours or background, and a manual BPM override.
   | Beat | Move |
   |---|---|
   | 1 | hop C → L, tilted toward the left |
-  | 2 | bounce in place at L, upright |
-  | 3 | hop L → C |
-  | 4 | hop C → R, tilted toward the right |
-  | 5 | bounce in place at R, upright |
-  | 6 | hop R → C, then repeat |
+  | 2 | hop L → C |
+  | 3 | hop C → R, tilted toward the right |
+  | 4 | hop R → C, then repeat |
+
+  (First built as a 6-beat loop with an in-place bounce at L and at R; after trying it the
+  user asked for the cone to go straight back to the centre instead.)
 - **Intensity** scales how high the hops arc and how wide the V is.
 - Stretch on take-off, squash on landing, and a tilt toward the travel direction (option "C,
   both" from the conversation).
@@ -101,7 +102,7 @@ starts), user-chosen colours or background, and a manual BPM override.
 ### Choreography (replaces v1's free gravity physics)
 - **Default (dance off):** every beat is an in-place hop at C: same timing, arc (apex
   `0.8·H·intensity`), squash and stretch, no tilt. Intensity scales the apex only.
-- **Dance on:** the 6-beat V loop below.
+- **Dance on:** the 4-beat V loop below.
 - **Timing:** each move is a keyframed hop that takes off on a beat and lands exactly on the
   next beat. The flight time is one period minus a short ground contact (~15 % of the period,
   where the landing squash happens). That is what makes the dance look locked to the music.
@@ -121,12 +122,15 @@ starts), user-chosen colours or background, and a manual BPM override.
 - **Rest:** with no beats for more than one period plus 0.5 s, the cone finishes its move, goes
   back to C and rests upright.
 
-### Layout (in the 640×480 frame, which VLC scales to the window)
+### Layout (in the 1440×1080 frame, which VLC scales to the window)
+First built at 640×480; VLC scaled that *up* to the window and the cone looked blurry, so
+the frame is now large enough that VLC scales it down instead. The 256 px icon is drawn at
+about 140 px by default.
 Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 
 | Thing | Value |
 |---|---|
-| Cone height at default size | `H = 0.13 × 480 ≈ 62 px` |
+| Cone height at default size | `H = 0.13 × 1080 ≈ 140 px` |
 | Resting spot C | cone centred in the frame |
 | Side spots L and R | `±2·W·intensity` horizontally, `0.5·H` higher than C |
 | Hop apex | `0.8·H·intensity` above the higher endpoint |
@@ -172,7 +176,7 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
   swaps, and clipping stays safe.
 
 ## Builder questions settled (my calls)
-- **Loop counter, not bars.** Beat 1 of the 6-beat loop is simply the first beat after the
+- **Loop counter, not bars.** Beat 1 of the 4-beat loop is simply the first beat after the
   visualization starts or after a rest; there is no downbeat/bar detection.
 - **Warm-up → tempo handover.** The loop index carries over and the cone is not reset. A hop
   already in flight lands at its planned time; the next take-off waits for the next grid
@@ -180,7 +184,7 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 - **Rest/resume.** After the tempo is known, "no beats" only happens via the silence rule.
   A hop in flight always completes at its planned time; then the cone hops back to C if not
   already there and rests upright. When beats resume, the loop restarts at beat 1 from C.
-- **Size and fit.** Cone size range is **50–200 %** (300 % cannot fit a full stretch in a 480 px
+- **Size and fit.** Cone size range is **50–200 %** (300 % cannot fit a full stretch in the
   frame). The fit guard clamps to the 8 px margin by shrinking V spread and apex, down to zero;
   if the stretched cone still would not fit, it lowers the maximum stretch for that size. It
   never shrinks the resting cone.
@@ -208,3 +212,13 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 Exact envelope and autocorrelation details within the description above, spring constants,
 easing curves, and the file split (a new `tempo.c` and `dance.c` next to `bounce.c` is
 expected).
+
+## Seeking
+- VLC flushes the filter on a seek. The worker then calls `tempo_seek`: the tempo is kept,
+  the onset history and the beat phase are dropped, and the phase is refitted on the first
+  2.5 s of audio after the seek (the old grid keeps the cone hopping meanwhile). Without
+  this, a seek that landed near a quarter, half or three-quarter beat could take ~20 s to
+  find the beat again, because kicks there are treated as syncopation.
+- A phase fit with no grid to stay near (song start, after a seek) can tie between the beat
+  and the half beat when the music has offbeat bass. When the half-beat grid fits the onsets
+  within 80 %, the grid that lands on more bass energy (the kicks) wins.

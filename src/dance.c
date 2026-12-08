@@ -62,8 +62,9 @@ dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dan
     l.squash_max = SQUASH_TOP;
 
     /* Fit guard, in order: spread, apex, then squash_max (not below 1).
-     * The bottom edge is not checked: the lowest base is C at 240 + H/2 <= 302.4,
-     * and a fully squashed, tilted corner adds at most W/0.9*sin15 (~36 px at size 200, aspect 1), far above 472. */
+     * The bottom edge is not checked: the lowest base is C at FRAME_H/2 + H/2 <= 0.63 FRAME_H,
+     * and a fully squashed, tilted corner adds at most W/0.9*sin15 (~0.075 FRAME_H at size 200,
+     * aspect 1), far above the bottom margin. */
     float rs = room_side(&l, l.squash_max);
     if (l.spread > rs) l.spread = rs > 0 ? rs : 0;
     float ru = room_up(&l, l.squash_max);
@@ -83,7 +84,8 @@ dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dan
 /* ---- choreography ---- */
 
 enum { SPOT_C, SPOT_L, SPOT_R };
-static const int loop_target[6] = { SPOT_L, SPOT_L, SPOT_C, SPOT_R, SPOT_R, SPOT_C };
+#define LOOP 4    /* C -> L, L -> C, C -> R, R -> C: one move per beat */
+static const int loop_target[LOOP] = { SPOT_L, SPOT_C, SPOT_R, SPOT_C };
 
 typedef struct {
     double t_off, t_land;
@@ -98,7 +100,7 @@ struct dance {
     double now;
     float squash, vsquash;
     int spot;           /* where the cone stands (or last stood) */
-    int idx;            /* loop index 0..5 for the next move */
+    int idx;            /* loop index 0..LOOP-1 for the next move */
     hop_t q[QUEUE];     /* committed hops, in time order */
     int nq;
     int have_beat, resting;
@@ -183,7 +185,7 @@ void dance_beat(dance_t *d, double t, double period)
     if (t_off < d->now) t_off = d->now;
     int to = d->l.spread > 0 || d->l.rise > 0 ? loop_target[d->idx] : SPOT_C;
     if (push_hop(d, t_off, t + period, to))
-        d->idx = (d->idx + 1) % 6;
+        d->idx = (d->idx + 1) % LOOP;
 }
 
 static void spring_to(dance_t *d, double t)
