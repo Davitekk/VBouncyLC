@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,14 +22,30 @@ static float *gen(unsigned rate, unsigned ch, double secs, sig_fn fn, unsigned *
     return buf;
 }
 
-static int count_beats(beat_detector_t *d, const float *buf, unsigned frames, unsigned ch)
+/* Deterministic RNG for random block sizes. */
+static unsigned rng_state;
+static unsigned rng(void) { rng_state = rng_state * 1103515245u + 12345u; return rng_state >> 8; }
+
+/* Feed blocks of blk frames (0: random 64..4096) starting at frame `from`;
+ * count beats at or after frame `count_from`. */
+static int count_beats_blk(beat_detector_t *d, const float *buf, unsigned frames,
+                           unsigned ch, unsigned blk, unsigned count_from)
 {
     int beats = 0;
-    for (unsigned off = 0; off < frames; off += 1024) {
-        unsigned n = frames - off < 1024 ? frames - off : 1024;
-        if (beat_feed(d, buf + (size_t)off * ch, n, ch) > 0) beats++;
+    rng_state = 12345;
+    for (unsigned off = 0; off < frames; ) {
+        unsigned want = blk ? blk : 64 + rng() % 4033;
+        unsigned n = frames - off < want ? frames - off : want;
+        if (beat_feed(d, buf + (size_t)off * ch, n, ch) > 0 && off + n > count_from)
+            beats++;
+        off += n;
     }
     return beats;
+}
+
+static int count_beats(beat_detector_t *d, const float *buf, unsigned frames, unsigned ch)
+{
+    return count_beats_blk(d, buf, frames, ch, 1024, 0);
 }
 
 static float s_zero(double t) { (void)t; return 0; }
@@ -44,6 +61,16 @@ static float s_hihat(double t)
 }
 static float s_drone_kick(double t) { return s_kick(t) + 0.3 * sin(TAU * 100 * t); }
 static float s_silence_then_kick(double t) { return t < 2.0 ? 0 : s_kick(t - 2.0); }
+static float s_drone(double t) { return 0.3 * sin(TAU * 100 * t); }
+static float s_silence_then_tone(double t) { return t < 2.0 ? 0 : 0.3 * sin(TAU * 100 * t); }
+/* Kicks every 0.5 s over a bass line that changes note every 0.25 s. */
+static float s_kick_bassline(double t)
+{
+    static const double notes[] = { 41.2, 55, 49, 61.7, 73.4, 65.4, 55, 46.2 };
+    double ph = fmod(t, 0.25);
+    double env = ph < 0.01 ? ph / 0.01 : 1.0;
+    return s_kick(t) + 0.25 * env * sin(TAU * notes[(int)(t / 0.25) % 8] * t);
+}
 
 static int run(unsigned rate, unsigned ch, double secs, sig_fn fn)
 {
@@ -66,7 +93,51 @@ static void test_beat_rates_and_channels(void)
     n = run(96000, 2, 4, s_kick); CHECK(n >= 7 && n <= 9);
     n = run(44100, 6, 4, s_kick); CHECK(n >= 7 && n <= 9);
 }
-static void test_beat_over_drone(void) { CHECK(run(44100, 2, 4, s_drone_kick) >= 6); }
+static void test_beat_over_drone(void) { int n = run(44100, 2, 4, s_drone_kick); CHECK(n >= 7 && n <= 9); }
+
+/* Detection must not depend on how the decoder slices the audio
+ * (MP3 gives 1152-frame blocks, Vorbis varies). */
+static const unsigned block_sizes[] = { 1024, 1152, 576, 4096, 0 /* random 64..4096 */ };
+#define N_BLOCK_SIZES (sizeof block_sizes / sizeof *block_sizes)
+
+static int run_blk(double secs, sig_fn fn, unsigned blk, double count_from_s)
+{
+    unsigned frames;
+    float *buf = gen(44100, 2, secs, fn, &frames);
+    beat_detector_t d;
+    beat_init(&d, 44100);
+    int n = count_beats_blk(&d, buf, frames, 2, blk, (unsigned)(count_from_s * 44100));
+    free(buf);
+    return n;
+}
+
+static void test_beat_drone_any_block_size(void)
+{
+    for (unsigned i = 0; i < N_BLOCK_SIZES; i++) {
+        int n = run_blk(8, s_drone, block_sizes[i], 0.5);
+        if (n != 0) printf("  block %u: %d beats on a steady drone\n", block_sizes[i], n);
+        CHECK(n == 0);
+    }
+}
+
+static void test_beat_bassline_any_block_size(void)
+{
+    for (unsigned i = 0; i < N_BLOCK_SIZES; i++) {
+        int n = run_blk(4, s_kick_bassline, block_sizes[i], 0);
+        if (n < 7 || n > 9) printf("  block %u: %d beats, want 7..9\n", block_sizes[i], n);
+        CHECK(n >= 7 && n <= 9);
+    }
+}
+
+/* Sound starting after silence gives at most one hop, not a burst. */
+static void test_beat_tone_after_silence(void)
+{
+    for (unsigned i = 0; i < N_BLOCK_SIZES; i++) {
+        int n = run_blk(6, s_silence_then_tone, block_sizes[i], 0);
+        if (n > 1) printf("  block %u: %d beats on a beatless tone\n", block_sizes[i], n);
+        CHECK(n <= 1);
+    }
+}
 static void test_beat_after_silence(void)
 {
     unsigned frames;
@@ -170,6 +241,9 @@ int main(void)
     RUN(test_beat_hihat_ignored);
     RUN(test_beat_rates_and_channels);
     RUN(test_beat_over_drone);
+    RUN(test_beat_drone_any_block_size);
+    RUN(test_beat_bassline_any_block_size);
+    RUN(test_beat_tone_after_silence);
     RUN(test_beat_after_silence);
     RUN(test_beat_zero_frames);
     RUN(test_beat_nan_recovers);

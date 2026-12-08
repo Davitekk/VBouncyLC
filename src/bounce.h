@@ -1,9 +1,24 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
 #ifndef BOUNCE_H
 #define BOUNCE_H
 
-typedef struct { float lp; float avg; float cooldown_s; unsigned rate; } beat_detector_t;
+/* Bass energy is measured over fixed windows of BC_BEAT_WINDOW_S that carry
+ * over between calls, so detection does not depend on the caller's block size. */
+#define BC_BEAT_WINDOW_S (1024.f / 44100.f) /* ~23 ms, shorter than a 30 fps frame */
+
+typedef struct {
+    float    lp;         /* low-pass filter state */
+    float    avg;        /* running average window energy */
+    float    cooldown_s; /* time until the next beat may fire */
+    float    settle_s;   /* after an onset, avg tracks the level this long */
+    float    sum;        /* sum of lp^2 over the current window */
+    unsigned count;      /* frames in the current window */
+    unsigned window;     /* frames per window */
+    unsigned rate;
+} beat_detector_t;
 void  beat_init(beat_detector_t *d, unsigned rate);
-/* Interleaved float32 samples. Returns 0 if no beat, else strength in (0, 2]. */
+/* Interleaved float32 samples, any block size. Returns 0 if no beat completed
+ * in this call, else the strongest beat's strength in (0, 2]. */
 float beat_feed(beat_detector_t *d, const float *samples, unsigned frames, unsigned channels);
 
 /* Scene layout in frame pixels, shared by the physics and the renderer:
