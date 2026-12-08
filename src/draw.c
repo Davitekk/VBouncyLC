@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include "draw.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdlib.h>
 
@@ -43,41 +44,49 @@ int draw_fallback_cone(rgba_image_t *out, unsigned size)
     return 0;
 }
 
-void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
-                       const rgba_image_t *img, float bx, float by, float dw, float dh, float angle)
+/* Pixel box of a blit (with its 1 px edge fade), clipped to the frame. 0 if
+ * nothing of it lands in the frame or the arguments are unusable. */
+static int blit_box(unsigned w, unsigned h, const rgba_image_t *img,
+                    float bx, float by, float dw, float dh, float angle, int box[4])
 {
-    if (!fb || !img || !img->px || !img->w || !img->h || !w || !h) return;
-    if (!(dw >= 1e-3f && dh >= 1e-3f) || !isfinite(dw) || !isfinite(dh)) return;
-    if (!isfinite(bx) || !isfinite(by) || !isfinite(angle)) return;
-    if (fabsf(bx) > 1e6f || fabsf(by) > 1e6f || dw > 1e6f || dh > 1e6f) return;
+    if (!img || !img->px || !img->w || !img->h || !w || !h) return 0;
+    if (!(dw >= 1e-3f && dh >= 1e-3f) || !isfinite(dw) || !isfinite(dh)) return 0;
+    if (!isfinite(bx) || !isfinite(by) || !isfinite(angle)) return 0;
+    if (fabsf(bx) > 1e6f || fabsf(by) > 1e6f || dw > 1e6f || dh > 1e6f) return 0;
 
+    float s = sinf(angle), c = cosf(angle);
+    float hw = dw * 0.5f;
+    const float m = 0.5f;
+    float minx = 1e30f, maxx = -1e30f, miny = 1e30f, maxy = -1e30f;
+    for (int i = 0; i < 4; i++) {
+        float lx = (i & 1) ? hw + m : -hw - m, ly = (i & 2) ? dh + m : -m;
+        float x = bx + lx * c + ly * s, y = by + lx * s - ly * c;
+        minx = fminf(minx, x); maxx = fmaxf(maxx, x);
+        miny = fminf(miny, y); maxy = fmaxf(maxy, y);
+    }
+    if (maxx < 0.f || maxy < 0.f || minx >= (float)w || miny >= (float)h) return 0;
+    box[0] = minx < 0.f ? 0 : (int)floorf(minx);
+    box[1] = miny < 0.f ? 0 : (int)floorf(miny);
+    box[2] = maxx >= (float)w ? (int)w - 1 : (int)floorf(maxx);
+    box[3] = maxy >= (float)h ? (int)h - 1 : (int)floorf(maxy);
+    return 1;
+}
+
+/* Draw img over the pixels of box: alpha-blended into fb, or, with acc, added
+ * as premultiplied (r, g, b, a) in 0..1 times gain to acc, a float buffer of
+ * 4 per pixel whose top-left pixel is frame pixel (ax, ay), astride wide. */
+static void blit_core(const rgba_image_t *img, float bx, float by, float dw, float dh,
+                      float angle, const int box[4], uint32_t *fb, unsigned pitch,
+                      float *acc, int ax, int ay, int astride, float gain)
+{
     float s = sinf(angle), c = cosf(angle);
     /* image right = (c, s); image up = (s, -c) in frame coordinates */
     float hw = dw * 0.5f;
     const float m = 0.5f;             /* edge fade: 1 px, centred on the rect edge */
-    float xs[4], ys[4];
-    for (int i = 0; i < 4; i++) {
-        float lx = (i & 1) ? hw + m : -hw - m, ly = (i & 2) ? dh + m : -m;
-        xs[i] = bx + lx * c + ly * s;
-        ys[i] = by + lx * s - ly * c;
-    }
-    float minx = xs[0], maxx = xs[0], miny = ys[0], maxy = ys[0];
-    for (int i = 1; i < 4; i++) {
-        if (xs[i] < minx) minx = xs[i];
-        if (xs[i] > maxx) maxx = xs[i];
-        if (ys[i] < miny) miny = ys[i];
-        if (ys[i] > maxy) maxy = ys[i];
-    }
-    if (maxx < 0.f || maxy < 0.f || minx >= (float)w || miny >= (float)h) return;
-    int x0 = minx < 0.f ? 0 : (int)floorf(minx);
-    int y0 = miny < 0.f ? 0 : (int)floorf(miny);
-    int x1 = maxx >= (float)w ? (int)w - 1 : (int)floorf(maxx);
-    int y1 = maxy >= (float)h ? (int)h - 1 : (int)floorf(maxy);
-
     int iw = (int)img->w, ih = (int)img->h;
     float ku = (float)iw / dw, kv = (float)ih / dh;
-    for (int y = y0; y <= y1; y++) {
-        for (int x = x0; x <= x1; x++) {
+    for (int y = box[1]; y <= box[3]; y++) {
+        for (int x = box[0]; x <= box[2]; x++) {
             float dx = (float)x + 0.5f - bx, dy = (float)y + 0.5f - by;
             float lx = dx * c + dy * s;
             float ly = dx * s - dy * c;
@@ -103,6 +112,12 @@ void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
             }
             if (a <= 0.f) continue;
             float inv = 1.f / 255.f;       /* premultiplied colour in 0..255 */
+            if (acc) {
+                float *q = &acc[((size_t)(y - ay) * astride + (x - ax)) * 4];
+                float k = gain * inv * inv;
+                q[0] += r * k; q[1] += g * k; q[2] += b * k; q[3] += a * gain * inv;
+                continue;
+            }
             float ia = 1.f - a * inv;
             uint32_t *d = &fb[(size_t)y * pitch + x];
             uint32_t o = *d;
@@ -116,6 +131,61 @@ void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
             *d = (R << 16) | (G << 8) | B;
         }
     }
+}
+
+void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
+                       const rgba_image_t *img, float bx, float by, float dw, float dh, float angle)
+{
+    int box[4];
+    if (fb && blit_box(w, h, img, bx, by, dw, dh, angle, box))
+        blit_core(img, bx, by, dw, dh, angle, box, fb, pitch, NULL, 0, 0, 0, 0);
+}
+
+int draw_blit_blur(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
+                   const rgba_image_t *const *imgs, const blit_pose_t *poses, int n)
+{
+    if (!fb || !imgs || !poses || n < 1) return 0;
+    int u[4] = { INT_MAX, INT_MAX, INT_MIN, INT_MIN }, any = 0;
+    for (int i = 0; i < n; i++) {
+        int b[4];
+        const blit_pose_t *p = &poses[i];
+        if (!blit_box(w, h, imgs[i], p->bx, p->by, p->dw, p->dh, p->angle, b)) continue;
+        any = 1;
+        if (b[0] < u[0]) u[0] = b[0];
+        if (b[1] < u[1]) u[1] = b[1];
+        if (b[2] > u[2]) u[2] = b[2];
+        if (b[3] > u[3]) u[3] = b[3];
+    }
+    if (!any) return 0;
+    int aw = u[2] - u[0] + 1, ah = u[3] - u[1] + 1;
+    float *acc = calloc((size_t)aw * ah * 4, sizeof(float));
+    if (!acc) return -1;
+    for (int i = 0; i < n; i++) {
+        int b[4];
+        const blit_pose_t *p = &poses[i];
+        if (blit_box(w, h, imgs[i], p->bx, p->by, p->dw, p->dh, p->angle, b))
+            blit_core(imgs[i], p->bx, p->by, p->dw, p->dh, p->angle, b, NULL, 0,
+                      acc, u[0], u[1], aw, 1.f / (float)n);
+    }
+    for (int y = 0; y < ah; y++)
+        for (int x = 0; x < aw; x++) {
+            const float *q = &acc[((size_t)y * aw + x) * 4];
+            if (q[3] <= 0.f) continue;
+            uint32_t *d = &fb[(size_t)(y + u[1]) * pitch + (x + u[0])];
+            uint32_t o = *d;
+            float ia = 1.f - q[3];
+            float c3[3] = { q[0] * 255.f + (float)((o >> 16) & 0xff) * ia,
+                            q[1] * 255.f + (float)((o >> 8) & 0xff) * ia,
+                            q[2] * 255.f + (float)(o & 0xff) * ia };
+            unsigned v[3];
+            for (int k = 0; k < 3; k++) {
+                float f = c3[k] + 0.5f;
+                v[k] = f <= 0.f ? 0 : f >= 255.f ? 255 : (unsigned)f;
+            }
+            *d = (v[0] << 16) | (v[1] << 8) | v[2];
+        }
+    free(acc);
+    return 0;
 }
 
 int image_crop_alpha(rgba_image_t *img)

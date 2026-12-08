@@ -36,7 +36,7 @@
 #define BC_W BC_FRAME_W
 #define BC_H BC_FRAME_H
 #define BC_BG 0x000000
-#define BC_FPS 30
+#define BC_BLUR_MAX 8   /* most cone copies averaged into one blurred frame */
 
 static int  Open(vlc_object_t *);
 static void Close(vlc_object_t *);
@@ -58,6 +58,13 @@ vlc_module_begin()
     add_bool("bouncycone-dance", false, N_("Dance left and right"),
              N_("Hop in a V between the centre and both sides instead of bouncing in place"),
              false)
+    add_integer_with_range("bouncycone-fps", 60, 24, 240,
+                           N_("Frame rate"),
+                           N_("Frames per second. Set it to your monitor's refresh rate "
+                              "(for example 144 or 180) for the smoothest bounce; "
+                              "higher costs more CPU"), false)
+    add_bool("bouncycone-blur", false, N_("Motion blur"),
+             N_("Blur the cone along its motion, like a camera"), false)
 vlc_module_end()
 
 struct filter_sys_t {
@@ -75,6 +82,8 @@ struct filter_sys_t {
     unsigned        rate;
     uint64_t        audio_pos;   /* audio frames processed */
     uint64_t        next_vframe; /* index of the next video frame to draw */
+    unsigned        fps;
+    bool            blur;
     atomic_bool     seeked;      /* set by Flush, taken by the worker */
 };
 
@@ -120,6 +129,13 @@ static int load_icon(filter_t *p_filter, rgba_image_t *img)
     return ret;
 }
 
+/* Bilinear taps alias when shrinking more than ~3x (a strong squash of the
+ * 2H image): draw from the half-height copy then. */
+static const rgba_image_t *pick_img(const filter_sys_t *sys, float h)
+{
+    return h < (float)sys->img.h / 3.f ? &sys->img_half : &sys->img;
+}
+
 static void render(filter_sys_t *sys, mtime_t date, double t)
 {
     picture_t *pic = vout_GetPicture(sys->p_vout);
@@ -130,11 +146,38 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
     unsigned pitch = pic->p[0].i_pitch / 4;
 
     draw_clear(fb, BC_W, BC_H, pitch, BC_BG);
+    dance_pose_t p0 = { 0, 0, 0, 0, 0 };
+    if (sys->blur) /* shutter open for the last half frame */
+        p0 = dance_pose(sys->dance, t - 0.5 / sys->fps);
     dance_pose_t p = dance_pose(sys->dance, t);
-    /* Bilinear taps alias when shrinking more than ~3x (a strong squash
-     * of the 2H image): draw from the half-height copy then. */
-    const rgba_image_t *img = p.h < (float)sys->img.h / 3.f ? &sys->img_half : &sys->img;
-    draw_blit_rotated(fb, BC_W, BC_H, pitch, img, p.x, p.y, p.w, p.h, p.angle);
+
+    /* One copy per ~2 px of motion over the shutter time: none at rest. */
+    int n = 1;
+    if (sys->blur) {
+        float m = fmaxf(fmaxf(fabsf(p.x - p0.x), fabsf(p.y - p0.y)),
+                        fmaxf(fabsf(p.h - p0.h), fabsf(p.w - p0.w)));
+        m = fmaxf(m, fabsf(p.angle - p0.angle) * fmaxf(p.h, p0.h));
+        n = (int)ceilf(m / 2.f);
+        n = n < 1 ? 1 : n > BC_BLUR_MAX ? BC_BLUR_MAX : n;
+    }
+    if (n > 1) {
+        blit_pose_t poses[BC_BLUR_MAX];
+        const rgba_image_t *imgs[BC_BLUR_MAX];
+        for (int i = 0; i < n; i++) {
+            float k = (float)i / (float)(n - 1);
+            blit_pose_t *q = &poses[i];
+            q->bx = p0.x + (p.x - p0.x) * k;
+            q->by = p0.y + (p.y - p0.y) * k;
+            q->dw = p0.w + (p.w - p0.w) * k;
+            q->dh = p0.h + (p.h - p0.h) * k;
+            q->angle = p0.angle + (p.angle - p0.angle) * k;
+            imgs[i] = pick_img(sys, q->dh);
+        }
+        if (draw_blit_blur(fb, BC_W, BC_H, pitch, imgs, poses, n) != 0)
+            n = 1; /* no memory: draw it sharp */
+    }
+    if (n == 1)
+        draw_blit_rotated(fb, BC_W, BC_H, pitch, pick_img(sys, p.h), p.x, p.y, p.w, p.h, p.angle);
 
     pic->date = date;
     vout_PutPicture(sys->p_vout, pic);
@@ -189,7 +232,7 @@ static void *Thread(void *data)
         const float *samples = (const float *)block->p_buffer;
         unsigned total = block->i_nb_samples;
         for (unsigned off = 0; off < total; ) {
-            uint64_t frame_at = sys->next_vframe * sys->rate / BC_FPS;
+            uint64_t frame_at = sys->next_vframe * sys->rate / sys->fps;
             unsigned n = total - off;
             if (frame_at > sys->audio_pos && frame_at - sys->audio_pos < n)
                 n = (unsigned)(frame_at - sys->audio_pos);
@@ -285,6 +328,9 @@ static int Open(vlc_object_t *obj)
     if (size < 50) size = 50;
     if (size > 200) size = 200;
     bool dance = var_InheritBool(p_filter, "bouncycone-dance");
+    int64_t fps = var_InheritInteger(p_filter, "bouncycone-fps");
+    sys->fps = fps < 24 ? 24 : fps > 240 ? 240 : (unsigned)fps;
+    sys->blur = var_InheritBool(p_filter, "bouncycone-blur");
 
     dance_layout_t layout = dance_layout((float)sys->img.w / (float)sys->img.h,
                                          (int)size, intensity, dance);

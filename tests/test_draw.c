@@ -241,6 +241,47 @@ static void test_squash_half_copy(void)
     puts("ok test_squash_half_copy");
 }
 
+/* Blur of identical poses = one plain blit; of two far-apart poses = each at
+ * half strength; clipped and empty input leave the frame alone. */
+static void test_blur(void)
+{
+    static uint32_t ref[P * H];
+    uint32_t src[4] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+    rgba_image_t img = { 2, 2, src };
+    const rgba_image_t *imgs[3] = { &img, &img, &img };
+    blit_pose_t same[3] = { { 32, 40, 10, 20, 0.3f }, { 32, 40, 10, 20, 0.3f }, { 32, 40, 10, 20, 0.3f } };
+
+    reset(BG);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 40, 10, 20, 0.3f);
+    memcpy(ref, fb, sizeof fb);
+    reset(BG);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, same, 3) == 0);
+    int worst = 0;
+    for (int i = 0; i < P * H; i++)
+        for (int sh = 0; sh < 24; sh += 8) {
+            int d = abs((int)((fb[i] >> sh) & 0xff) - (int)((ref[i] >> sh) & 0xff));
+            if (d > worst) worst = d;
+        }
+    CHECK(worst <= 1);
+    CHECK(guards_ok());
+
+    blit_pose_t apart[2] = { { 16, 40, 10, 20, 0 }, { 48, 40, 10, 20, 0 } };
+    reset(0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, apart, 2) == 0);
+    for (int sh = 0; sh < 24; sh += 8) {
+        unsigned a = (px(16, 30) >> sh) & 0xff, b = (px(48, 30) >> sh) & 0xff;
+        CHECK(a >= 126 && a <= 129 && b >= 126 && b <= 129);
+    }
+    CHECK(px(32, 30) == 0);
+
+    blit_pose_t off[1] = { { -500, -500, 10, 20, 0 } };
+    reset(BG);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 1) == 0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 0) == 0);
+    CHECK(px(32, 30) == BG && guards_ok());
+    puts("ok test_blur");
+}
+
 int main(void)
 {
     test_clear();
@@ -255,5 +296,6 @@ int main(void)
     test_downscale_unaligned();
     test_downscale_noop();
     test_squash_half_copy();
+    test_blur();
     return fails ? 1 : 0;
 }

@@ -153,6 +153,16 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 | `bouncycone-intensity` | Bounce intensity | 0.25–2.0 | 1.0 |
 | `bouncycone-size` | Cone size (%) | 50–200 | 100 |
 | `bouncycone-dance` | Dance left and right | on/off | **off** |
+| `bouncycone-fps` | Frame rate | 24–240 | 60 |
+| `bouncycone-blur` | Motion blur | on/off | off |
+
+- **Frame rate** (added after v2, asked for by the user for a 180 Hz monitor): frames were
+  fixed at 30 fps. VLC 3 gives a visualization no way to read the monitor's refresh rate,
+  so it is a setting. Cost grows with it: in a headless test at 180 fps, drawing took
+  ~1.3 ms a frame and VLC's own video thread ~3.8 ms a frame moving the 1440×1080 picture.
+- **Motion blur** (same request): each frame averages the cone over the last half frame
+  (a 180° shutter), with one copy per ~2 px of motion, at most 8, so a still cone costs
+  nothing extra and fast frames stay cheap.
 
 - They appear under Preferences → All → Audio → Visualizations → Bouncy Cone.
 - They can also be set on the command line, for example `--bouncycone-intensity=1.5`.

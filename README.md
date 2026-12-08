@@ -63,6 +63,8 @@ Visualizations → Bouncy Cone**:
 | Bounce intensity | 1.0 (0.25 to 2.0) | How high the cone hops and how wide it dances |
 | Cone size (%) | 100 (50 to 200) | Cone size relative to VLC's own centred cone |
 | Dance left and right | off | Hop in a V between the centre and both sides instead of bouncing in place |
+| Frame rate | 60 (24 to 240) | Frames per second. Set it to your monitor's refresh rate (144, 180...) for the smoothest bounce; higher costs more CPU |
+| Motion blur | off | Blur the cone along its motion, like a camera |
 
 Or from the command line:
 
