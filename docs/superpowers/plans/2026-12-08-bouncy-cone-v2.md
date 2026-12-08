@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Tempo-locked V-dance for the Bouncy Cone VLC plugin: a steady BPM tracker, keyframed hops C→L→L→C→R→R→C that land on the beat, a small centred cone on black, and two settings (intensity, size).
+**Goal:** Tempo-locked V-dance for the Bouncy Cone VLC plugin: a steady BPM tracker, keyframed hops C→L→L→C→R→R→C that land on the beat, a small centred cone on black, and three settings (intensity, size, dance on/off; dance off by default).
 
 **Architecture:** Two new pure-C units with no VLC dependency, each unit-tested:
 - `tempo.c` turns the existing detector's per-window bass energy into a steady beat grid.
@@ -23,6 +23,7 @@
 - Options:
   - `bouncycone-intensity`, float 0.25–2.0, default 1.0, label "Bounce intensity".
   - `bouncycone-size`, integer 50–200, default 100, label "Cone size (%)".
+  - `bouncycone-dance`, bool, default **off**, label "Dance left and right". Off = every beat is an in-place hop at C (no tilt); on = the V loop.
   - Both are read once at Open and clamped in code.
 - Tempo:
   - Range 60–180 BPM.
@@ -151,7 +152,8 @@ Makefile, README.md
       float spread, rise, apex;    /* after fit guard */
       float squash_max;            /* after fit guard, <= 1.7, >= 1.0 */
   } dance_layout_t;
-  dance_layout_t dance_layout(float aspect /* W/H */, int size_pct, float intensity);
+  dance_layout_t dance_layout(float aspect /* W/H */, int size_pct, float intensity, int dance);
+  /* dance == 0: spread = rise = 0 (every hop in place at C) */
 
   typedef struct { float x, y, w, h, angle; } dance_pose_t; /* base centre px, drawn size px, radians: <0 leans left */
   typedef struct dance dance_t;     /* opaque */
@@ -161,11 +163,13 @@ Makefile, README.md
   dance_pose_t dance_pose(dance_t *d, double t);           /* advances internal state to t (t non-decreasing) */
   ```
 
-- [ ] **Step 1: Write the failing tests** in `tests/test_dance.c`. "Default layout" means `dance_layout(0.85f, 100, 1.f)`. "Beats" means `dance_beat(d, k*0.5, 0.5)` for k = 0, 1, 2, ….
+- [ ] **Step 1: Write the failing tests** in `tests/test_dance.c`. "Default layout" means `dance_layout(0.85f, 100, 1.f, 1)` (dance on); "plain layout" means `dance_layout(0.85f, 100, 1.f, 0)`. "Beats" means `dance_beat(d, k*0.5, 0.5)` for k = 0, 1, 2, ….
   ```c
   test_layout_default:     cone_h within 62.4 ±0.5; cx == 320; |cy - (240 + cone_h/2)| < 0.5;
                            spread == 2*cone_w; rise == 0.5*cone_h; apex == 0.8*cone_h; squash_max == 1.7
-  test_layout_fit_extremes: for aspect {0.8, 1.0} × size {50,100,200} × intensity {0.25,1,2}:
+  test_dance_off_in_place: plain layout: spread == 0, rise == 0; beats k=0..6: every landing pose at (cx, cy) ±0.5 px,
+                           |angle| < 1e-3 at all samples, and mid-flight y < cy - 0.5*apex (it really hops)
+  test_layout_fit_extremes: for dance {0,1} × aspect {0.8, 1.0} × size {50,100,200} × intensity {0.25,1,2}:
                            drive 14 beats at period 0.5, sample dance_pose every 1/240 s; every rotated pose rectangle
                            (corners from base centre, w, h, angle) lies within [8, 632] × [8, 472]; cone_h unchanged by guard
   test_dance_v_sequence:   default layout, beats k=0..6; pose at t = 0.5*(k+1) for k=0..5 has
@@ -254,7 +258,8 @@ Makefile, README.md
 - [ ] **Step 1: Add the options to the module descriptor.**
   - `add_float_with_range("bouncycone-intensity", 1.0, 0.25, 2.0, N_("Bounce intensity"), N_("How high the cone hops and how wide it dances"), false)`
   - `add_integer_with_range("bouncycone-size", 100, 50, 200, N_("Cone size (%)"), N_("Cone size relative to VLC's own centred cone"), false)`
-  - In Open, read them with `var_InheritFloat` and `var_InheritInteger`, then clamp.
+  - `add_bool("bouncycone-dance", false, N_("Dance left and right"), N_("Hop in a V between the centre and both sides instead of bouncing in place"), false)`
+  - In Open, read them with `var_InheritFloat`, `var_InheritInteger` and `var_InheritBool`, then clamp; pass the bool to `dance_layout`.
 
 - [ ] **Step 2: Update Open and Close.**
   - Load the icon (or the fallback cone at 256), `image_crop_alpha`, then `image_downscale_box(&img, 2·cone_h)` where `cone_h` comes from `dance_layout`. Pass the cropped icon's `w/h` to `dance_layout`.
@@ -275,13 +280,13 @@ Makefile, README.md
   2. Run it with frames and debug log:
      `VLC_PLUGIN_PATH=$PWD/build cvlc --ignore-config -vv --audio-visual=bouncycone --video-filter=scene --scene-format=png --scene-ratio=1 --scene-path=build/v2frames --scene-prefix=f --vout=dummy --aout=dummy --play-and-exit build/v2.mp3 2>&1 | grep -i "bouncycone\|tempo"`
   3. Expected: exit 0, and a `tempo 120.x BPM` line (±1.5) appears after about 5 s with no later line outside 118.5–121.5.
-  4. Read frames from around 10 s. The small cone visits C, L and R; the side spots are higher than C; it tilts while travelling; the background is black.
+  4. Default settings first: frames around 10 s show the small cone hopping in place at the centre, upright. Then rerun with `--bouncycone-dance`: frames around 10 s show the cone visiting C, L and R; the side spots are higher than C; it tilts while travelling; the background is black.
   5. Save 4 samples as `build/v2-sample-{rest,left,travel,right}.png`.
-  6. Repeat with `--bouncycone-size=200 --bouncycone-intensity=2`. In every frame, the 8 px border rows and columns are pure black.
+  6. Repeat with `--bouncycone-dance --bouncycone-size=200 --bouncycone-intensity=2`. In every frame, the 8 px border rows and columns are pure black.
   7. Run `VLC_PLUGIN_PATH=$PWD/build vlc --ignore-config -H --advanced 2>/dev/null | grep bouncycone-`. Expected: both options are listed.
 
 - [ ] **Step 6: Update `README.md`.**
-  - Describe the dance (tempo-locked V pattern).
+  - Describe the default (tempo-locked bounce in place) and the optional dance (V pattern, `--bouncycone-dance`).
   - Document the settings and where they live (Preferences → All → Audio → Visualizations → Bouncy Cone), with the command-line forms `--bouncycone-intensity=1.5 --bouncycone-size=150`, and note that changes apply from the next track.
 
 - [ ] **Step 7: Commit** `feat: tempo-locked V-dance in VLC with intensity and size options`.

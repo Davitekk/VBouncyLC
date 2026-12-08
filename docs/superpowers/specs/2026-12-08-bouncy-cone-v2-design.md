@@ -15,7 +15,8 @@ dance in a **V pattern** between the centre and the two sides, and to have a set
 2. **Size and place by default.** At default settings the resting cone matches VLC's idle cone
    in the user's screenshot: centred in the picture, about **13 % of the picture height**, on
    a **black** background.
-3. **V-dance**, one move per beat, in a 6-beat loop (decided, see below).
+3. **V-dance**, one move per beat, in a 6-beat loop (decided, see below), as an **opt-in setting**.
+   **By default the cone just bounces in place at the centre** on every beat (decided by the user).
 4. **Settings** in Preferences → All → Audio → Visualizations → Bouncy Cone:
    **Bounce intensity** and **Cone size**.
 
@@ -86,6 +87,9 @@ starts), user-chosen colours or background, and a manual BPM override.
   block-size independent, like v1.
 
 ### Choreography (replaces v1's free gravity physics)
+- **Default (dance off):** every beat is an in-place hop at C: same timing, arc (apex
+  `0.8·H·intensity`), squash and stretch, no tilt. Intensity scales the apex only.
+- **Dance on:** the 6-beat V loop below.
 - **Timing:** each move is a keyframed hop that takes off on a beat and lands exactly on the
   next beat. The flight time is one period minus a short ground contact (~15 % of the period,
   where the landing squash happens). That is what makes the dance look locked to the music.
@@ -130,6 +134,7 @@ Let `H` be the cone height and `W` the cone width, from the icon's aspect ratio.
 |---|---|---|---|
 | `bouncycone-intensity` | Bounce intensity | 0.25–2.0 | 1.0 |
 | `bouncycone-size` | Cone size (%) | 50–200 | 100 |
+| `bouncycone-dance` | Dance left and right | on/off | **off** |
 
 - They appear under Preferences → All → Audio → Visualizations → Bouncy Cone.
 - They can also be set on the command line, for example `--bouncycone-intensity=1.5`.
