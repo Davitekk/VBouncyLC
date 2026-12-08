@@ -109,7 +109,24 @@ struct dance {
     int nq;
     int have_beat, resting;
     double rest_at;     /* last beat + its period + REST_AFTER */
+    int mix;            /* pick V or in place at random for each loop */
+    int vloop;          /* the current loop is a V */
+    unsigned rng;       /* xorshift state, never 0 */
 };
+
+void dance_set_mix(dance_t *d, int on, unsigned seed)
+{
+    if (!d) return;
+    d->mix = !!on;
+    d->rng = seed ? seed : 0x9E3779B9u;
+}
+
+static unsigned next_rand(dance_t *d)
+{
+    unsigned x = d->rng;
+    x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+    return d->rng = x;
+}
 
 dance_t *dance_new(const dance_layout_t *l)
 {
@@ -187,7 +204,14 @@ void dance_beat(dance_t *d, double t, double period)
     double t_off = t + TAKEOFF * period;
     if (t_off < last_land) t_off = last_land;
     if (t_off < d->now) t_off = d->now;
-    int to = d->l.spread > 0 || d->l.rise > 0 ? loop_target[d->idx] : SPOT_C;
+    int to = SPOT_C;
+    if (d->l.spread > 0 || d->l.rise > 0) {
+        /* Each loop starts and ends at C, so a mix switches style between loops. */
+        if (d->mix && d->idx == 0)
+            d->vloop = (next_rand(d) >> 7) & 1;
+        if (!d->mix || d->vloop)
+            to = loop_target[d->idx];
+    }
     if (push_hop(d, t_off, t + period, to))
         d->idx = (d->idx + 1) % LOOP;
 }

@@ -29,6 +29,9 @@ typedef struct { float x, y, w, h, angle; } dance_pose_t; /* base centre px, dra
 typedef struct dance dance_t;     /* opaque */
 dance_t *dance_new(const dance_layout_t *l);
 void     dance_free(dance_t *d);
+/* Mix (off by default; needs a layout made with dance = 1): each 4-beat loop is,
+ * at random, a V or four hops in place at C. seed picks the sequence. */
+void     dance_set_mix(dance_t *d, int on, unsigned seed);
 void     dance_beat(dance_t *d, double t, double period); /* beat at audio time t; period = expected gap to next */
 dance_pose_t dance_pose(dance_t *d, double t);           /* advances internal state to t (t non-decreasing) */
 

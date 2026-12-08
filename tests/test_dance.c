@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
 #include <math.h>
+#include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include "../src/dance.h"
@@ -372,6 +373,38 @@ static void test_dance_jelly(void)
     CHECK(st3 > st1 + 0.3);                         /* wobbles longer */
 }
 
+/* Mix: every 4-beat loop is either the V (L, C, R, C) or four hops at C,
+ * both kinds show up, and the sequence follows the seed. */
+static void test_dance_mix(void)
+{
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1, 1.f);
+    int kinds[2] = { 0, 0 }, bad = 0;
+    char seq[2][11] = { "", "" };
+    for (int run = 0; run < 2; run++) {
+        dance_t *d = dance_new(&l);
+        dance_set_mix(d, 1, 12345);
+        beats_regular(d, 40);
+        for (int loop = 0; loop < 10; loop++) {
+            int v = 0, c = 0;
+            for (int k = 0; k < 4; k++) {
+                dance_pose_t p = dance_pose(d, 0.5 * (4 * loop + k + 1));
+                float dx = p.x - l.cx;
+                const float ex[4] = { -1, 0, 1, 0 };
+                if (fabsf(dx - ex[k] * l.spread) <= 0.5f) v++;
+                if (fabsf(dx) <= 0.5f && fabsf(p.y - l.cy) <= 0.5f) c++;
+            }
+            if (v == 4) { kinds[1]++; seq[run][loop] = 'V'; }
+            else if (c == 4) { kinds[0]++; seq[run][loop] = '.'; }
+            else bad++;
+        }
+        dance_free(d);
+    }
+    printf("  loops: %s and %s (V = V bounce, . = in place)\n", seq[0], seq[1]);
+    CHECK(bad == 0);
+    CHECK(kinds[0] > 0 && kinds[1] > 0);
+    CHECK(strcmp(seq[0], seq[1]) == 0);
+}
+
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
 
 int main(void)
@@ -381,6 +414,7 @@ int main(void)
     RUN(test_layout_fit_extremes);
     RUN(test_dance_v_sequence);
     RUN(test_dance_jelly);
+    RUN(test_dance_mix);
     RUN(test_dance_lands_on_beat);
     RUN(test_dance_tilt);
     RUN(test_dance_squash);

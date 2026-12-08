@@ -12,6 +12,7 @@ EXPORTS
     block_FifoRelease
     image_HandlerCreate
     image_HandlerDelete
+    mdate
     picture_Release
     var_Inherit
     vlc_cancel

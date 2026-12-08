@@ -66,9 +66,12 @@ vlc_module_begin()
                          N_("Jelly Physics Amplifier"),
                          N_("How squishy the cone is: 1 is normal, 0 is rigid, higher squashes "
                             "and stretches more and wobbles longer after each landing"), false)
-    add_bool("bouncycone-dance", false, N_("Dance left and right"),
+    add_bool("bouncycone-dance", false, N_("V Bounce"),
              N_("Hop in a V between the centre and both sides instead of bouncing in place"),
              false)
+    add_bool("bouncycone-mix", false, N_("Mix bounce and V Bounce"),
+             N_("Switch at random between bouncing in place and the V Bounce, "
+                "every 4 beats"), false)
     add_integer_with_range("bouncycone-fps", 60, 24, 120,
                            N_("Frame rate"),
                            N_("Frames per second. VLC 3 often cannot show more than about "
@@ -499,7 +502,8 @@ static int Open(vlc_object_t *obj)
     int64_t size = var_InheritInteger(p_filter, "bouncycone-size");
     if (size < 50) size = 50;
     if (size > 200) size = 200;
-    bool dance = var_InheritBool(p_filter, "bouncycone-dance");
+    bool mix = var_InheritBool(p_filter, "bouncycone-mix");
+    bool dance = mix || var_InheritBool(p_filter, "bouncycone-dance");
     int64_t fps = var_InheritInteger(p_filter, "bouncycone-fps");
     sys->fps = fps < 24 ? 24 : fps > 120 ? 120 : (unsigned)fps;
     sys->blur = var_InheritBool(p_filter, "bouncycone-blur");
@@ -530,6 +534,8 @@ static int Open(vlc_object_t *obj)
     tempo_set_interval(sys->tempo, var_InheritFloat(p_filter, "bouncycone-tempo-every"));
     tempo_set_song_mode(sys->tempo, var_InheritBool(p_filter, "bouncycone-tempo-song"));
     sys->dance = dance_new(&layout);
+    if (sys->dance)
+        dance_set_mix(sys->dance, mix, (unsigned)mdate() | 1u);
     if (!sys->tempo || !sys->dance)
         goto error_img;
     sys->last_det_beat = -INFINITY;
