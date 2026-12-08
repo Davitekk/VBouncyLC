@@ -5,7 +5,6 @@
 
 #define TWO_PI 6.28318530717958647692f
 
-#define BEAT_FLOOR    1e-3f  /* window energy below this counts as silence */
 #define BEAT_RATIO    1.4f   /* a beat is a window this much louder than avg */
 #define BEAT_COOLDOWN 0.15f  /* s, at most ~6 beats per second */
 /* avg follows a louder level faster than a quieter one, so a jump from a
@@ -23,6 +22,9 @@ void beat_init(beat_detector_t *d, unsigned rate)
     d->settle_s = 0;
     d->sum = 0;
     d->count = 0;
+    d->windows = 0;
+    d->last_energy = 0;
+    d->last_kick = 0;
     d->window = (unsigned)((float)d->rate * BC_BEAT_WINDOW_S + 0.5f);
     if (d->window == 0)
         d->window = 1;
@@ -35,7 +37,7 @@ static float beat_window(beat_detector_t *d, float energy)
     d->cooldown_s -= dt;
 
     float strength = 0;
-    if (energy > BEAT_FLOOR && d->avg < BEAT_FLOOR && d->settle_s <= 0) {
+    if (energy > BC_BEAT_FLOOR && d->avg < BC_BEAT_FLOOR && d->settle_s <= 0) {
         /* Sound starts after silence: one hop for the onset, then let avg
          * follow the level for a moment instead of climbing up from zero
          * (which would fire a hop every cooldown for a second or more). */
@@ -50,7 +52,7 @@ static float beat_window(beat_detector_t *d, float energy)
         d->avg = energy;
         return strength;
     }
-    if (energy > BEAT_RATIO * d->avg && energy > BEAT_FLOOR && d->cooldown_s <= 0) {
+    if (energy > BEAT_RATIO * d->avg && energy > BC_BEAT_FLOOR && d->cooldown_s <= 0) {
         strength = energy / d->avg - 1.f;
         if (strength > 2.f) strength = 2.f;
         d->cooldown_s = BEAT_COOLDOWN;
@@ -78,6 +80,9 @@ float beat_feed(beat_detector_t *d, const float *samples, unsigned frames, unsig
             float energy = d->sum / (float)d->window;
             d->sum = 0;
             d->count = 0;
+            d->windows++;
+            d->last_energy = 0;
+            d->last_kick = 0;
             if (!isfinite(energy)) {
                 /* One NaN/inf sample would otherwise poison lp/avg forever. */
                 lp = 0;
@@ -85,6 +90,8 @@ float beat_feed(beat_detector_t *d, const float *samples, unsigned frames, unsig
                 continue;
             }
             float s2 = beat_window(d, energy);
+            d->last_energy = energy;
+            d->last_kick = s2 > 0;
             if (s2 > best) best = s2;
         }
     }

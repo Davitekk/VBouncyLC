@@ -1,0 +1,353 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+#include "tempo.h"
+#include "bounce.h"
+#include <math.h>
+#include <stdlib.h>
+
+#define TEMPO_BUF_S     10.0   /* s of onset envelope kept */
+#define TEMPO_FIRST_S    5.0   /* first estimate after this much audio */
+#define TEMPO_EVERY_S   10.0   /* then one estimate per this much audio */
+#define TEMPO_MIN_BPM   60.f
+#define TEMPO_MAX_BPM  180.f
+#define TEMPO_STEADY     0.04f /* +-4 %: blend, confirm, or ignore as x2 / x1/2 */
+#define TEMPO_BLEND      0.3f  /* weight of a new estimate within +-4 % */
+#define TEMPO_SILENCE_S  1.0   /* no beats after this long below the floor */
+#define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
+#define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it */
+#define RELOCK_KICKS     4     /* this many kicks in a row off the grid: refit phase */
+#define PHASE_FIT_S      4.0   /* phase is fitted on the latest 4 s ... */
+#define PHASE_FIT_BEATS  6     /* ... or 6 periods, whichever is longer */
+#define KERNEL_W         2.f   /* envelope steps; onsets this close count toward a grid point */
+#define FINE_SPAN       40     /* fine period search: +-4 % ... */
+#define FINE_STEP        0.001f/* ... in 0.1 % steps */
+#define PHASE_STEP       0.25f /* envelope steps between tried grid offsets */
+
+struct tempo {
+    float  ws;          /* window duration, s */
+    int    cap;         /* ring size: TEMPO_BUF_S of windows */
+    int    head;        /* next ring slot to write */
+    int    filled;
+    float *ring;        /* onset envelope */
+    float *lin;         /* scratch: ring unrolled, oldest first */
+    float *x;           /* scratch: smoothed, mean-removed envelope */
+    int   *on_i;        /* scratch: indices of positive envelope values */
+    float *on_e;        /* scratch: their values */
+    float  e_prev;      /* previous window energy */
+    double last_now;    /* now_s of the previous push */
+    double last_loud;   /* now_s of the last window above the floor */
+    double next_est;    /* audio time of the next estimate */
+    float  bpm;         /* 0 until the first estimate */
+    float  pending;     /* an unconfirmed big change, 0 if none */
+    double period;      /* grid period in s, 0 if no grid */
+    double next_beat;   /* next grid beat, s */
+    double last_emit;   /* last emitted beat, s */
+    int    off_kicks;   /* consecutive kicks off the grid */
+};
+
+/* The flux of an onset lands in the window that ends after it, on average
+ * half a window late; beat times are moved back by that much. */
+static double latency(const tempo_t *t) { return 0.5 * t->ws; }
+
+tempo_t *tempo_new(float window_s)
+{
+    if (!(window_s >= 0.005f && window_s <= 0.1f))
+        return NULL;
+    tempo_t *t = calloc(1, sizeof(*t));
+    if (!t)
+        return NULL;
+    t->ws = window_s;
+    t->cap = (int)(TEMPO_BUF_S / window_s + 0.5);
+    t->ring = calloc((size_t)t->cap, sizeof(float));
+    t->lin = calloc((size_t)t->cap, sizeof(float));
+    t->x = calloc((size_t)t->cap, sizeof(float));
+    t->on_i = calloc((size_t)t->cap, sizeof(int));
+    t->on_e = calloc((size_t)t->cap, sizeof(float));
+    if (!t->ring || !t->lin || !t->x || !t->on_i || !t->on_e) {
+        tempo_free(t);
+        return NULL;
+    }
+    t->last_now = -1e9;
+    t->last_loud = -1e9;
+    t->last_emit = -1e9;
+    t->next_est = TEMPO_FIRST_S;
+    return t;
+}
+
+void tempo_free(tempo_t *t)
+{
+    if (!t)
+        return;
+    free(t->ring);
+    free(t->lin);
+    free(t->x);
+    free(t->on_i);
+    free(t->on_e);
+    free(t);
+}
+
+float tempo_bpm(const tempo_t *t) { return t ? t->bpm : 0; }
+
+/* Vertex offset in (-0.5, 0.5) of the parabola through (-1,a) (0,b) (1,c). */
+static float parabolic(float a, float b, float c)
+{
+    float den = a - 2.f * b + c;
+    if (den >= 0)
+        return 0;
+    float x = 0.5f * (a - c) / den;
+    return x > 0.5f ? 0.5f : x < -0.5f ? -0.5f : x;
+}
+
+/* Collect the positive envelope values among lin[from..n-1]. */
+static int onsets(tempo_t *t, int from, int n)
+{
+    int m = 0;
+    for (int i = from; i < n; i++)
+        if (t->lin[i] > 0) {
+            t->on_i[m] = i;
+            t->on_e[m++] = t->lin[i];
+        }
+    return m;
+}
+
+/* Summed envelope near a grid of period p (steps) at offset phi. */
+static float grid_score(const tempo_t *t, int m, float p, float phi)
+{
+    float s = 0;
+    for (int k = 0; k < m; k++) {
+        float x = (float)t->on_i[k] - phi;
+        x -= p * floorf(x / p);
+        float d = x < p - x ? x : p - x;
+        if (d < KERNEL_W) {
+            float u = 1.f - (d / KERNEL_W) * (d / KERNEL_W);
+            s += t->on_e[k] * u * u;
+        }
+    }
+    return s;
+}
+
+/* Best grid offset in [0, p) for period p, refined parabolically. */
+static float fit_phase(const tempo_t *t, int m, float p, float *phi_out)
+{
+    int steps = (int)(p / PHASE_STEP);
+    if (steps < 3) steps = 3;
+    float h = p / (float)steps;
+    int best = 0;
+    float bs = -1;
+    for (int j = 0; j < steps; j++) {
+        float s = grid_score(t, m, p, (float)j * h);
+        if (s > bs) { bs = s; best = j; }
+    }
+    float a = grid_score(t, m, p, (float)(best - 1) * h);
+    float c = grid_score(t, m, p, (float)(best + 1) * h);
+    float phi = ((float)best + parabolic(a, bs, c)) * h;
+    phi -= p * floorf(phi / p);
+    *phi_out = phi;
+    return bs;
+}
+
+/* Unbiased autocorrelation of the mean-removed envelope lin[0..n-1]. */
+static float acf(const float *x, int n, int lag)
+{
+    if (lag >= n)
+        return 0;
+    float s = 0;
+    for (int i = 0; i + lag < n; i++)
+        s += x[i] * x[i + lag];
+    return s / (float)(n - lag);
+}
+
+/* Tempo in BPM from the envelope lin[0..n-1] (mean already removed into x),
+ * or 0 if there is no clear periodicity. */
+static float estimate_bpm(tempo_t *t, float *x, int n)
+{
+    float fps = 1.f / t->ws;
+    int lmin = (int)floorf(60.f * fps / TEMPO_MAX_BPM);
+    int lmax = (int)ceilf(60.f * fps / TEMPO_MIN_BPM);
+    if (lmin < 2 || 2 * (lmax + 1) >= n)
+        return 0;
+
+    /* Score lag L by r(L) + r(2L), so a tempo whose beats fall on every
+     * other grid point (a 50 BPM song read as 100) still scores, weighted
+     * by a log-Gaussian centred on 120 BPM so double/half lose ties. */
+    float sc[256];  /* lmax <= 200 for window_s >= 5 ms */
+    if (lmax - lmin + 3 > (int)(sizeof sc / sizeof *sc))
+        return 0;
+    for (int l = lmin - 1; l <= lmax + 1; l++) {
+        float bpm = 60.f * fps / (float)l;
+        float g = log2f(bpm / 120.f);
+        sc[l - lmin + 1] = (acf(x, n, l) + acf(x, n, 2 * l)) * expf(-0.5f * g * g);
+    }
+    int best = lmin;
+    for (int l = lmin; l <= lmax; l++)
+        if (sc[l - lmin + 1] > sc[best - lmin + 1])
+            best = l;
+    float b = sc[best - lmin + 1];
+    if (!(b > 0))
+        return 0;
+    float lag = (float)best + parabolic(sc[best - lmin], b, sc[best - lmin + 2]);
+
+    /* Fine period: the grid that best covers the onsets, within +-4 %. */
+    int m = onsets(t, 0, n);
+    if (m < 4)
+        return 0;
+    float fs[2 * FINE_SPAN + 1];
+    int fb = 0;
+    for (int j = 0; j <= 2 * FINE_SPAN; j++) {
+        float phi;
+        fs[j] = fit_phase(t, m, lag * (1.f + FINE_STEP * (float)(j - FINE_SPAN)), &phi);
+        if (fs[j] > fs[fb]) fb = j;
+    }
+    float jf = (float)fb;
+    if (fb > 0 && fb < 2 * FINE_SPAN)
+        jf += parabolic(fs[fb - 1], fs[fb], fs[fb + 1]);
+    lag *= 1.f + FINE_STEP * (jf - FINE_SPAN);
+
+    float bpm = 60.f * fps / lag;
+    while (bpm > TEMPO_MAX_BPM) bpm *= 0.5f;
+    while (bpm < TEMPO_MIN_BPM) bpm *= 2.f;
+    return bpm;
+}
+
+static int near_ratio(float a, float b, float ratio)
+{
+    return fabsf(a - b * ratio) <= TEMPO_STEADY * b * ratio;
+}
+
+/* Unroll the ring into lin, oldest first; returns its length. */
+static int unroll(tempo_t *t)
+{
+    int n = t->filled;
+    for (int i = 0; i < n; i++)
+        t->lin[i] = t->ring[(t->head - n + i + t->cap) % t->cap];
+    return n;
+}
+
+/* Re-anchor the grid (period t->period) on the latest `span` envelope steps. */
+static void lock_phase(tempo_t *t, int n, int span, double now_s)
+{
+    float p = (float)(t->period / t->ws);
+    if (span > n) span = n;
+    int m = onsets(t, n - span, n);
+    if (m < 2)
+        return;
+    float phi;
+    fit_phase(t, m, p, &phi);
+    /* Latest grid point at or before the newest window. */
+    double g = phi + p * floor((n - 1 - phi) / p);
+    double anchor = now_s - (n - 1 - g) * t->ws - latency(t);
+    double nb = anchor + t->period * ceil((t->last_now - anchor) / t->period + 1e-9);
+    if (nb <= t->last_now)
+        nb += t->period;
+    while (nb < t->last_emit + 0.5 * t->period)
+        nb += t->period;
+    t->next_beat = nb;
+}
+
+static void estimate(tempo_t *t, double now_s)
+{
+    int n = unroll(t);
+    float mean = 0;
+    for (int i = 0; i < n; i++) mean += t->lin[i];
+    mean /= (float)(n ? n : 1);
+    if (!(mean > 0))
+        return;
+    float *x = t->x;
+    /* Smooth with a 5-tap binomial so an onset period that is not a whole
+     * number of windows still gives one autocorrelation peak, not two
+     * half-height ones on the neighbouring lags. */
+    static const float k5[5] = { 1, 4, 6, 4, 1 };
+    for (int i = 0; i < n; i++) {
+        float s = 0, w = 0;
+        for (int j = -2; j <= 2; j++)
+            if (i + j >= 0 && i + j < n) {
+                s += k5[j + 2] * t->lin[i + j];
+                w += k5[j + 2];
+            }
+        x[i] = s / w - mean;
+    }
+    float est = estimate_bpm(t, x, n);
+    if (!(est > 0))
+        return;
+
+    if (t->bpm == 0) {
+        t->bpm = est;
+        t->pending = 0;
+    } else if (near_ratio(est, t->bpm, 1.f)) {
+        t->bpm = (1.f - TEMPO_BLEND) * t->bpm + TEMPO_BLEND * est;
+        t->pending = 0;
+    } else if (near_ratio(est, t->bpm, 2.f) || near_ratio(est, t->bpm, 0.5f)) {
+        t->pending = 0; /* octave error: ignore */
+    } else if (t->pending > 0 && near_ratio(est, t->pending, 1.f)) {
+        t->bpm = est;   /* confirmed tempo change */
+        t->pending = 0;
+    } else {
+        t->pending = est;
+    }
+
+    t->period = 60.0 / t->bpm;
+    int span = (int)(fmax(PHASE_FIT_S, PHASE_FIT_BEATS * t->period) / t->ws);
+    lock_phase(t, n, span, now_s);
+    t->off_kicks = 0;
+}
+
+/* A detector kick near a predicted beat pulls the grid toward it; a run
+ * of kicks off the grid (a seek, a phase jump) refits the phase. */
+static void nudge(tempo_t *t, double now_s)
+{
+    double tk = now_s - latency(t);
+    double b1 = t->next_beat, b0 = b1 - t->period;
+    double d = fabs(tk - b0) < fabs(tk - b1) ? tk - b0 : tk - b1;
+    if (fabs(d) <= NUDGE_WINDOW * t->period) {
+        t->next_beat += NUDGE_GAIN * d;
+        t->off_kicks = 0;
+    } else if (++t->off_kicks >= RELOCK_KICKS) {
+        int n = unroll(t);
+        lock_phase(t, n, (int)((RELOCK_KICKS - 0.5) * t->period / t->ws), now_s);
+        t->off_kicks = 0;
+    }
+}
+
+int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
+{
+    if (!t)
+        return 0;
+    if (!isfinite(energy) || energy < 0)
+        energy = 0;
+
+    int loud = energy >= BC_BEAT_FLOOR;
+    float flux = 0;
+    if (loud) {
+        flux = logf(energy + 1e-6f) - logf(t->e_prev + 1e-6f);
+        if (flux < 0) flux = 0;
+        t->last_loud = now_s;
+    }
+    t->e_prev = energy;
+    t->ring[t->head] = flux;
+    t->head = (t->head + 1) % t->cap;
+    if (t->filled < t->cap) t->filled++;
+
+    if (now_s >= t->next_est) {
+        estimate(t, now_s);
+        while (t->next_est <= now_s) t->next_est += TEMPO_EVERY_S;
+    }
+    if (t->period > 0 && kick)
+        nudge(t, now_s);
+
+    int emitted = 0;
+    if (t->period > 0) {
+        int silent = now_s - t->last_loud > TEMPO_SILENCE_S;
+        if (t->next_beat < t->last_now) /* catch up in O(1) after a jump */
+            t->next_beat += t->period * floor((t->last_now - t->next_beat) / t->period);
+        while (t->next_beat <= now_s) {
+            if (!emitted && !silent && t->next_beat > t->last_now &&
+                t->next_beat >= t->last_emit + 0.5 * t->period) {
+                if (beat_t) *beat_t = t->next_beat;
+                t->last_emit = t->next_beat;
+                emitted = 1;
+            }
+            t->next_beat += t->period;
+        }
+    }
+    t->last_now = now_s;
+    return emitted;
+}
