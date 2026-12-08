@@ -1,0 +1,137 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../src/draw.h"
+
+#define W 64
+#define H 48
+#define P 72
+#define GUARD 0xDEADBEEFu
+#define BG 0x101820u
+
+static uint32_t fb[P * H];
+static int fails;
+
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __FILE__, __LINE__, #c); fails++; } } while (0)
+
+static void reset(uint32_t bg)
+{
+    for (unsigned y = 0; y < H; y++)
+        for (unsigned x = 0; x < P; x++)
+            fb[y * P + x] = x < W ? bg : GUARD;
+}
+static int guards_ok(void)
+{
+    for (unsigned y = 0; y < H; y++)
+        for (unsigned x = W; x < P; x++)
+            if (fb[y * P + x] != GUARD) return 0;
+    return 1;
+}
+static uint32_t px(int x, int y) { return fb[y * P + x]; }
+
+static void test_clear(void)
+{
+    reset(0);
+    draw_clear(fb, W, H, P, BG);
+    int all = 1;
+    for (unsigned y = 0; y < H; y++)
+        for (unsigned x = 0; x < W; x++)
+            if (px(x, y) != BG) all = 0;
+    CHECK(all);
+    CHECK(guards_ok());
+    puts("ok test_clear");
+}
+
+static void test_blit_opaque(void)
+{
+    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
+    CHECK(px(32, 30) == 0x00FF00);
+    CHECK(px(32, 41) == BG);
+    CHECK(px(20, 30) == BG);
+    CHECK(guards_ok());
+    puts("ok test_blit_opaque");
+}
+
+static void test_blit_transparent(void)
+{
+    uint32_t src[4] = { 0x00FF0000, 0x00FF0000, 0x00FF0000, 0x00FF0000 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
+    int same = 1;
+    for (unsigned y = 0; y < H; y++)
+        for (unsigned x = 0; x < W; x++)
+            if (px(x, y) != BG) same = 0;
+    CHECK(same);
+    CHECK(guards_ok());
+    puts("ok test_blit_transparent");
+}
+
+static void test_blit_half_alpha(void)
+{
+    uint32_t src[4] = { 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF };
+    rgba_image_t img = { 2, 2, src };
+    reset(0);
+    draw_blit_scaled(fb, W, H, P, &img, 32, 40, 10, 20);
+    uint32_t p = px(32, 30);
+    for (int s = 0; s <= 16; s += 8) {
+        unsigned c = (p >> s) & 0xff;
+        CHECK(c >= 0x7C && c <= 0x84);
+    }
+    CHECK(guards_ok());
+    puts("ok test_blit_half_alpha");
+}
+
+static void test_blit_clipped(void)
+{
+    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_scaled(fb, W, H, P, &img, -5, 200, 100, 400);
+    CHECK(guards_ok());
+    puts("ok test_blit_clipped");
+}
+
+static void test_shadow(void)
+{
+    reset(0x808080);
+    draw_shadow(fb, W, H, P, 32, 40, 20, 4, 0.5f);
+    CHECK((px(32, 40) & 0xff) < 0x80);
+    CHECK(px(0, 0) == 0x808080);
+    CHECK(guards_ok());
+    puts("ok test_shadow");
+}
+
+static void test_fallback_cone(void)
+{
+    rgba_image_t img;
+    CHECK(draw_fallback_cone(&img, 128) == 0);
+    CHECK(img.w == 128 && img.h == 128);
+    CHECK((img.px[0] >> 24) == 0);
+    int orange = 0, white = 0;
+    for (unsigned i = 0; i < img.w * img.h; i++) {
+        uint32_t p = img.px[i];
+        unsigned r = (p >> 16) & 0xff, g = (p >> 8) & 0xff, b = p & 0xff;
+        if (r > 200 && g >= 80 && g <= 180 && b < 80) orange = 1;
+        if (r > 220 && g > 220 && b > 220) white = 1;
+    }
+    CHECK(orange);
+    CHECK(white);
+    free(img.px);
+    puts("ok test_fallback_cone");
+}
+
+int main(void)
+{
+    test_clear();
+    test_blit_opaque();
+    test_blit_transparent();
+    test_blit_half_alpha();
+    test_blit_clipped();
+    test_shadow();
+    test_fallback_cone();
+    return fails ? 1 : 0;
+}
