@@ -137,6 +137,91 @@ static void test_fallback_cone(void)
     puts("ok test_fallback_cone");
 }
 
+static void test_rot_upright(void)
+{
+    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 40, 10, 20, 0.0f);
+    CHECK(px(32, 30) == 0x00FF00);
+    CHECK(px(32, 42) == BG);
+    CHECK(px(20, 30) == BG);
+    CHECK(guards_ok());
+    puts("ok test_rot_upright");
+}
+
+static void test_rot_right_90(void)
+{
+    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 40, 10, 20, 1.5707963f);
+    CHECK(px(45, 40) == 0x00FF00);
+    CHECK(px(32, 25) == BG);
+    CHECK(guards_ok());
+    puts("ok test_rot_right_90");
+}
+
+static void test_rot_half_alpha(void)
+{
+    uint32_t src[4] = { 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF, 0x80FFFFFF };
+    rgba_image_t img = { 2, 2, src };
+    reset(0);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 40, 10, 20, 0.0f);
+    uint32_t p = px(32, 30);
+    for (int s = 0; s < 24; s += 8) {
+        unsigned c = (p >> s) & 0xff;
+        CHECK(c >= 0x7C && c <= 0x84);
+    }
+    puts("ok test_rot_half_alpha");
+}
+
+static void test_rot_clipped(void)
+{
+    uint32_t src[4] = { 0xFF00FF00, 0xFF00FF00, 0xFF00FF00, 0xFF00FF00 };
+    rgba_image_t img = { 2, 2, src };
+    reset(BG);
+    draw_blit_rotated(fb, W, H, P, &img, -50, 500, 400, 400, 0.7f);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 24, 1e30f, 1e30f, 0.3f);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 24, 0, 10, 0.3f);
+    draw_blit_rotated(fb, W, H, P, &img, 32, 24, 10, 10, __builtin_nanf(""));
+    draw_blit_rotated(fb, W, H, P, &img, 1e30f, -1e30f, 10, 10, 0.3f);
+    CHECK(guards_ok());
+    puts("ok test_rot_clipped");
+}
+
+static void test_crop_alpha(void)
+{
+    uint32_t *src = calloc(100, 4);
+    for (int y = 2; y <= 8; y++)
+        for (int x = 3; x <= 6; x++) src[y * 10 + x] = 0xFF123456;
+    rgba_image_t img = { 10, 10, src };
+    CHECK(image_crop_alpha(&img) == 0);
+    CHECK(img.w == 4 && img.h == 7);
+    int all = 1;
+    for (unsigned i = 0; i < img.w * img.h; i++) if (img.px[i] != 0xFF123456) all = 0;
+    CHECK(all);
+    free(img.px);
+    puts("ok test_crop_alpha");
+}
+
+static void test_downscale_box(void)
+{
+    rgba_image_t img = { 256, 256, malloc(256 * 256 * 4) };
+    for (unsigned y = 0; y < 256; y++)
+        for (unsigned x = 0; x < 256; x++)
+            img.px[y * 256 + x] = x < 128 ? 0xFFFF0000u : 0u;
+    CHECK(image_downscale_box(&img, 64) == 0);
+    CHECK(img.w == 64 && img.h == 64);
+    CHECK(img.px[32 * 64 + 10] == 0xFFFF0000u);
+    int fringe = 0;
+    for (unsigned i = 0; i < img.w * img.h; i++)
+        if ((img.px[i] >> 24) && ((img.px[i] >> 16) & 0xff) < 0xF0) fringe = 1;
+    CHECK(!fringe);
+    free(img.px);
+    puts("ok test_downscale_box");
+}
+
 int main(void)
 {
     test_clear();
@@ -147,5 +232,11 @@ int main(void)
     test_shadow();
     test_shadow_opacity_clamped();
     test_fallback_cone();
+    test_rot_upright();
+    test_rot_right_90();
+    test_rot_half_alpha();
+    test_rot_clipped();
+    test_crop_alpha();
+    test_downscale_box();
     return fails ? 1 : 0;
 }
