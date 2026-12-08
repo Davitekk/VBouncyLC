@@ -8,13 +8,13 @@
 #define SQUASH_MIN 0.45f
 #define SQUASH_TOP 1.7f
 
-/* Squash spring: v1's soft, under-damped jiggle. Impulses are squash
- * velocities (1/s). With k = 300 and damping 12, +2/-4 only peak at about
- * 1.07/0.86, too timid; +4/-8 give ~1.15 stretch and ~0.72 squash. */
-#define SPRING     300.f
-#define DAMPING     12.f
-#define IMP_UP       4.f   /* stretch at take-off */
-#define IMP_DOWN    -8.f   /* squash at landing */
+/* Squash spring: v1's soft, under-damped jiggle (k = 400, damping 10, as in
+ * phys_step). Impulses are squash velocities (1/s), tuned for v1's range:
+ * stretch peaks near 1.35 after take-off, squash dips near 0.57 on landing. */
+#define SPRING     400.f
+#define DAMPING     10.f
+#define IMP_UP       9.f   /* stretch at take-off */
+#define IMP_DOWN   -12.f   /* squash at landing */
 #define SPRING_DT  (1.0 / 1000.0)
 
 #define TAKEOFF    0.15    /* of the period: ground contact after the beat */
@@ -61,7 +61,9 @@ dance_layout_t dance_layout(float aspect, int size_pct, float intensity, int dan
     l.apex = 0.8f * l.cone_h * intensity;
     l.squash_max = SQUASH_TOP;
 
-    /* Fit guard, in order: spread, apex, then squash_max (not below 1). */
+    /* Fit guard, in order: spread, apex, then squash_max (not below 1).
+     * The bottom edge is not checked: the lowest base is C at 240 + H/2 <= 302.4,
+     * and a fully squashed, tilted corner adds at most W/0.9*sin15 (~36 px at size 200, aspect 1), far above 472. */
     float rs = room_side(&l, l.squash_max);
     if (l.spread > rs) l.spread = rs > 0 ? rs : 0;
     float ru = room_up(&l, l.squash_max);
@@ -138,11 +140,35 @@ static int push_hop(dance_t *d, double t_off, double t_land, int to)
     return 1;
 }
 
+/* Rest: reset the loop and, if not at C, hop back to C starting at `at`. */
+static void start_rest(dance_t *d, double at)
+{
+    int end = d->nq ? d->q[d->nq - 1].to : d->spot;
+    d->resting = 1;
+    d->idx = 0;
+    if (end != SPOT_C)
+        push_hop(d, at, at + REST_HOP, SPOT_C);
+}
+
 void dance_beat(dance_t *d, double t, double period)
 {
     if (!d || !isfinite(t)) return;
     if (!(period > 0.05)) period = 0.05;   /* also catches NaN */
     if (period > 10.0) period = 10.0;
+
+    /* A late beat whose landing would leave less than half a period of flight
+     * is re-dated to now, so the cone never jumps along its arc. */
+    if (t + period < d->now + 0.5 * period)
+        t = d->now;
+
+    /* The rest this beat comes after may not have been reached by dance_pose yet:
+     * apply it first, so the loop still restarts from C. */
+    if (d->have_beat && !d->resting) {
+        double tr = d->nq ? fmax(d->rest_at, d->q[d->nq - 1].t_land) : d->rest_at;
+        if (tr < d->now) tr = d->now;
+        if (t >= tr)
+            start_rest(d, tr);
+    }
 
     d->have_beat = 1;
     d->resting = 0;
@@ -154,6 +180,7 @@ void dance_beat(dance_t *d, double t, double period)
 
     double t_off = t + TAKEOFF * period;
     if (t_off < last_land) t_off = last_land;
+    if (t_off < d->now) t_off = d->now;
     int to = d->l.spread > 0 || d->l.rise > 0 ? loop_target[d->idx] : SPOT_C;
     if (push_hop(d, t_off, t + period, to))
         d->idx = (d->idx + 1) % 6;
@@ -208,10 +235,7 @@ static void advance(dance_t *d, double t)
             d->nq--;
             for (int i = 0; i < d->nq; i++) d->q[i] = d->q[i + 1];
         } else {
-            d->resting = 1;
-            d->idx = 0;
-            if (d->spot != SPOT_C)
-                push_hop(d, at, at + REST_HOP, SPOT_C);
+            start_rest(d, at);
         }
     }
     spring_to(d, t);

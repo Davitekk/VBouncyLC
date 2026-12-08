@@ -207,7 +207,7 @@ static void squash_sample(double t, dance_pose_t p, void *v)
         if (t > land && t <= land + 0.05 + 1e-9 && p.h < 0.95f * c->cone_h) c->land_ok[k] = 1;
         if (t > off && t <= off + 0.15 && p.h > 1.1f * c->cone_h) c->off_ok[k] = 1;
     }
-    if (fabs(t - 5.0) < DT / 2) c->rest_h = p.h;
+    if (fabs(t - 6.4) < DT / 2) c->rest_h = p.h;   /* 2 s after the rest hop lands at 4.4 */
 }
 
 static void test_dance_squash(void)
@@ -217,7 +217,7 @@ static void test_dance_squash(void)
     double bt[7], bp[7];
     for (int k = 0; k < 7; k++) { bt[k] = 0.5 * k; bp[k] = 0.5; }
     squash_ctx c = { l.cone_h, {0}, {0}, 0 };
-    drive(d, bt, bp, 7, 5.0, squash_sample, &c);
+    drive(d, bt, bp, 7, 6.4, squash_sample, &c);
     for (int k = 0; k < 7; k++) {
         CHECK(c.land_ok[k]);
         CHECK(c.off_ok[k]);
@@ -280,6 +280,62 @@ static void test_dance_continuous(void)
     }
 }
 
+/* Sample poses every DT over [t0, t1], tracking the largest per-sample jump. */
+static double sample_jump(dance_t *d, double t0, double t1, dance_pose_t *last)
+{
+    double jump = 0;
+    dance_pose_t prev = dance_pose(d, t0);
+    long n = (long)((t1 - t0) / DT + 0.5);
+    for (long i = 1; i <= n; i++) {
+        dance_pose_t p = dance_pose(d, t0 + i * DT);
+        double j = fmax(fabs(p.x - prev.x), fabs(p.y - prev.y));
+        if (!isfinite(j)) j = 1e9;
+        if (j > jump) jump = j;
+        prev = p;
+    }
+    if (last) *last = prev;
+    return jump;
+}
+
+static void test_dance_late_beat(void)
+{
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    /* 80 ms late, period 0.25, on the C -> R move */
+    dance_t *d = dance_new(&l);
+    beats_regular(d, 3);
+    double j = sample_jump(d, 0, 1.58, NULL);
+    dance_beat(d, 1.5, 0.25);
+    j = fmax(j, sample_jump(d, 1.58, 3.5, NULL));
+    CHECK(j < 15);
+    if (j > max_jump) max_jump = j;
+    dance_free(d);
+    /* very stale: a beat dated 1 s in the past */
+    d = dance_new(&l);
+    beats_regular(d, 3);
+    j = sample_jump(d, 0, 2.5, NULL);
+    dance_beat(d, 1.5, 0.5);
+    j = fmax(j, sample_jump(d, 2.5, 4.5, NULL));
+    CHECK(j < 15);
+    if (j > max_jump) max_jump = j;
+    dance_free(d);
+}
+
+static void test_dance_rest_before_pose(void)
+{
+    dance_layout_t l = dance_layout(0.85f, 100, 1.f, 1);
+    dance_t *d = dance_new(&l);
+    beats_regular(d, 2);
+    sample_jump(d, 0, 1.2, NULL);     /* cone at L, rest (1.5) not reached yet */
+    dance_beat(d, 3.0, 0.5);
+    dance_pose_t p = dance_pose(d, 3.0);
+    CHECK(fabsf(p.x - l.cx) <= 0.5f && fabsf(p.y - l.cy) <= 0.5f);
+    double j = sample_jump(d, 3.0, 3.5, &p);
+    CHECK(j < 15);
+    CHECK(fabsf(p.x - (l.cx - l.spread)) <= 0.5f);
+    CHECK(fabsf(p.y - (l.cy - l.rise)) <= 0.5f);
+    dance_free(d);
+}
+
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
 
 int main(void)
@@ -293,6 +349,8 @@ int main(void)
     RUN(test_dance_squash);
     RUN(test_dance_rest);
     RUN(test_dance_continuous);
+    RUN(test_dance_late_beat);
+    RUN(test_dance_rest_before_pose);
     printf("  worst fit margin %.2f px, max per-sample jump %.2f px, squash %.3f..%.3f\n",
            worst_margin, max_jump, min_squash, max_squash);
     return failures ? 1 : 0;
