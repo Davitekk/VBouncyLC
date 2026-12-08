@@ -58,6 +58,21 @@ static float s_gap(double t)
 
 static float s_hats(double t) { return hat_wave(fmod(t, 0.5)); }
 
+/* House/disco: 120 BPM kicks plus an 80 Hz bass hit on every offbeat. */
+static float s_offbeat_bass(double t)
+{
+    double beat = fmod(t, 0.5), off = beat - 0.25;
+    double v = kick_wave(beat);
+    if (off >= 0 && off < 0.08) v += 0.6 * sin(TAU * 80 * off) * exp(-30 * off);
+    return v;
+}
+
+/* 6 s of hi-hats only, then 120 BPM kicks. */
+static float s_late_bass(double t)
+{
+    return t < 6 ? hat_wave(fmod(t, 0.5)) : kick_wave(fmod(t - 6, 0.5));
+}
+
 /* 120 BPM; every onset from 15 s on comes 0.2 s late. */
 static float s_shifted(double t)
 {
@@ -73,6 +88,7 @@ static double push_t[MAX_PUSH * 2];
 static float  push_bpm[MAX_PUSH * 2];
 static int    npush;
 static double beats[MAX_BEATS];
+static double beat_now[MAX_BEATS]; /* now_s of the push that emitted each beat */
 static int    nbeats;
 
 /* Feed secs of sig through beat_feed and tempo_push the way the VLC glue
@@ -112,7 +128,10 @@ static void drive(unsigned rate, unsigned ch, double secs, sig_fn sig, unsigned 
                 double now = d.windows * ws, bt = -1;
                 if (tempo_push(t, d.last_energy, d.last_kick, now, &bt)) {
                     CHECK(bt > now - ws - 1e-9 && bt <= now + 1e-9);
-                    if (nbeats < MAX_BEATS) beats[nbeats++] = bt;
+                    if (nbeats < MAX_BEATS) {
+                        beat_now[nbeats] = now;
+                        beats[nbeats++] = bt;
+                    }
                 }
                 if (npush < MAX_PUSH * 2) {
                     push_t[npush] = now;
@@ -236,11 +255,16 @@ static void test_tempo_silence(void)
     /* The kicks resume with an onset at exactly 13.0 s, and a beat locked
      * to it may land a hair before 13.0; a beat within the 30 ms phase
      * tolerance of that onset is the resumed beat, not one in the gap. */
-    int in_gap = 0, resumed = 0;
+    int in_gap = 0, resumed = 0, first = -1;
     for (int i = 0; i < nbeats; i++) {
         if (beats[i] >= 11.0 && beats[i] < 13.0 - 0.030) in_gap++;
-        if (beats[i] >= 13.0 - 0.030 && beats[i] <= 14.0) resumed++;
+        if (beats[i] >= 13.0 - 0.030 && beats[i] <= 14.0) {
+            if (!resumed++) first = i;
+        }
     }
+    if (first >= 0)
+        printf("  first resumed beat %.4f s, emitted at now_s %.4f\n", beats[first], beat_now[first]);
+    CHECK(first >= 0 && beat_now[first] >= 13.0);
     float lo = 1e9f, hi = 0;
     for (int i = 0; i < npush; i++)
         if (push_t[i] >= 5.0) {
@@ -289,6 +313,28 @@ static void test_tempo_phase_shift_relocks(void)
     CHECK(e <= 0.030);
 }
 
+static void test_tempo_offbeat_bass(void)
+{
+    drive(44100, 2, 40, s_offbeat_bass, 1024);
+    int n;
+    double e = phase_err(6, 0, 0.5, &n);
+    printf("  %.2f BPM, %d beats after 6 s, worst phase error %.1f ms\n", bpm_at(40), n, e * 1000);
+    CHECK(fabs(bpm_at(40) - 120) <= 1.5);
+    CHECK(n >= 66 && n <= 69);
+    CHECK(e <= 0.030);
+}
+
+static void test_tempo_first_estimate_retries(void)
+{
+    drive(44100, 2, 16, s_late_bass, 1024);
+    double first = -1;
+    for (int i = 0; i < npush; i++)
+        if (push_bpm[i] != 0) { first = push_t[i]; break; }
+    printf("  first bpm at %.2f s: %.2f; %.2f at 13 s\n", first, bpm_at(first), bpm_at(13));
+    CHECK(first > 0 && first <= 13.0);
+    CHECK(fabs(bpm_at(13) - 120) <= 1.5);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -304,6 +350,8 @@ int main(void)
     RUN(test_tempo_out_of_range_folds);
     RUN(test_tempo_no_bass_no_beats);
     RUN(test_tempo_phase_shift_relocks);
+    RUN(test_tempo_offbeat_bass);
+    RUN(test_tempo_first_estimate_retries);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }

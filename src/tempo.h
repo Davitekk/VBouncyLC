@@ -4,14 +4,15 @@
 
 /* Steady-tempo tracker fed by the v1 beat detector's windows. Pure C, no VLC.
  * It keeps a 10 s onset envelope (log bass-energy flux), estimates the tempo
- * after 5 s and then every 10 s, and emits beats on a phase-locked grid. */
+ * after 5 s (retrying every 1 s until it succeeds) and then every 10 s, and
+ * emits beats on a phase-locked grid. */
 typedef struct tempo tempo_t;            /* opaque; tempo_new mallocs */
 tempo_t *tempo_new(float window_s);      /* window_s = detector window duration in s,
                                             5..100 ms; NULL if out of range or no memory */
 void     tempo_free(tempo_t *t);
 /* One completed detector window ending at audio time now_s (s since start).
    Returns 1 and sets *beat_t if a grid beat falls in (prev now_s, now_s].
-   now_s must increase; after a seek, free and recreate the tracker. */
+   now_s must not decrease between calls. */
 int      tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t);
 float    tempo_bpm(const tempo_t *t);    /* 0 until the first estimate */
 

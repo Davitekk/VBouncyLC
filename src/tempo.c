@@ -7,6 +7,8 @@
 #define TEMPO_BUF_S     10.0   /* s of onset envelope kept */
 #define TEMPO_FIRST_S    5.0   /* first estimate after this much audio */
 #define TEMPO_EVERY_S   10.0   /* then one estimate per this much audio */
+#define TEMPO_RETRY_S    1.0   /* until the first estimate succeeds, retry this often */
+#define TEMPO_MIN_SPAN_S 3.5   /* onsets must span this much audio to estimate */
 #define TEMPO_MIN_BPM   60.f
 #define TEMPO_MAX_BPM  180.f
 #define TEMPO_STEADY     0.04f /* +-4 %: blend, confirm, or ignore as x2 / x1/2 */
@@ -15,8 +17,7 @@
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it */
 #define RELOCK_KICKS     4     /* this many kicks in a row off the grid: refit phase */
-#define PHASE_FIT_S      4.0   /* phase is fitted on the latest 4 s ... */
-#define PHASE_FIT_BEATS  6     /* ... or 6 periods, whichever is longer */
+#define PHASE_SWITCH     1.3f  /* a new phase must fit this much better than the current one */
 #define KERNEL_W         2.f   /* envelope steps; onsets this close count toward a grid point */
 #define FINE_SPAN       40     /* fine period search: +-4 % ... */
 #define FINE_STEP        0.001f/* ... in 0.1 % steps */
@@ -38,7 +39,8 @@ struct tempo {
     double next_est;    /* audio time of the next estimate */
     float  bpm;         /* 0 until the first estimate */
     float  pending;     /* an unconfirmed big change, 0 if none */
-    double period;      /* grid period in s, 0 if no grid */
+    double period;      /* grid period in s, 0 if no tempo yet */
+    int    have_grid;   /* next_beat holds a fitted phase */
     double next_beat;   /* next grid beat, s */
     double last_emit;   /* last emitted beat, s */
     int    off_kicks;   /* consecutive kicks off the grid */
@@ -125,24 +127,31 @@ static float grid_score(const tempo_t *t, int m, float p, float phi)
     return s;
 }
 
-/* Best grid offset in [0, p) for period p, refined parabolically. */
-static float fit_phase(const tempo_t *t, int m, float p, float *phi_out)
+/* Best grid offset in [lo, lo + width) for period p, refined parabolically,
+ * returned in [0, p). Returns its score. */
+static float fit_phase_in(const tempo_t *t, int m, float p, float lo, float width,
+                          float *phi_out)
 {
-    int steps = (int)(p / PHASE_STEP);
+    int steps = (int)(width / PHASE_STEP);
     if (steps < 3) steps = 3;
-    float h = p / (float)steps;
+    float h = width / (float)steps;
     int best = 0;
     float bs = -1;
     for (int j = 0; j < steps; j++) {
-        float s = grid_score(t, m, p, (float)j * h);
+        float s = grid_score(t, m, p, lo + (float)j * h);
         if (s > bs) { bs = s; best = j; }
     }
-    float a = grid_score(t, m, p, (float)(best - 1) * h);
-    float c = grid_score(t, m, p, (float)(best + 1) * h);
-    float phi = ((float)best + parabolic(a, bs, c)) * h;
+    float a = grid_score(t, m, p, lo + (float)(best - 1) * h);
+    float c = grid_score(t, m, p, lo + (float)(best + 1) * h);
+    float phi = lo + ((float)best + parabolic(a, bs, c)) * h;
     phi -= p * floorf(phi / p);
     *phi_out = phi;
     return bs;
+}
+
+static float fit_phase(const tempo_t *t, int m, float p, float *phi_out)
+{
+    return fit_phase_in(t, m, p, 0, p, phi_out);
 }
 
 /* Unbiased autocorrelation of the mean-removed envelope lin[0..n-1]. */
@@ -188,7 +197,7 @@ static float estimate_bpm(tempo_t *t, float *x, int n)
 
     /* Fine period: the grid that best covers the onsets, within +-4 %. */
     int m = onsets(t, 0, n);
-    if (m < 4)
+    if (m < 4 || (float)(t->on_i[m - 1] - t->on_i[0]) * t->ws < TEMPO_MIN_SPAN_S)
         return 0;
     float fs[2 * FINE_SPAN + 1];
     int fb = 0;
@@ -222,7 +231,10 @@ static int unroll(tempo_t *t)
     return n;
 }
 
-/* Re-anchor the grid (period t->period) on the latest `span` envelope steps. */
+/* Re-anchor the grid (period t->period) on the latest `span` envelope steps.
+ * The phase near the current one (+-1/4 period) is kept and refined unless
+ * the best phase overall fits PHASE_SWITCH times better: kick + offbeat-bass
+ * music scores the offbeat grid nearly as high as the beat grid. */
 static void lock_phase(tempo_t *t, int n, int span, double now_s)
 {
     float p = (float)(t->period / t->ws);
@@ -231,7 +243,15 @@ static void lock_phase(tempo_t *t, int n, int span, double now_s)
     if (m < 2)
         return;
     float phi;
-    fit_phase(t, m, p, &phi);
+    float best = fit_phase(t, m, p, &phi);
+    if (t->have_grid) {
+        /* Envelope index of the current next_beat, then its grid offset. */
+        double ic = (n - 1) - (now_s - latency(t) - t->next_beat) / t->ws;
+        float cur = (float)(ic - p * floor(ic / p)), phi_cur;
+        float here = fit_phase_in(t, m, p, cur - 0.25f * p, 0.5f * p, &phi_cur);
+        if (!(best > PHASE_SWITCH * here))
+            phi = phi_cur;
+    }
     /* Latest grid point at or before the newest window. */
     double g = phi + p * floor((n - 1 - phi) / p);
     double anchor = now_s - (n - 1 - g) * t->ws - latency(t);
@@ -241,6 +261,7 @@ static void lock_phase(tempo_t *t, int n, int span, double now_s)
     while (nb < t->last_emit + 0.5 * t->period)
         nb += t->period;
     t->next_beat = nb;
+    t->have_grid = 1;
 }
 
 static void estimate(tempo_t *t, double now_s)
@@ -278,15 +299,15 @@ static void estimate(tempo_t *t, double now_s)
     } else if (near_ratio(est, t->bpm, 2.f) || near_ratio(est, t->bpm, 0.5f)) {
         t->pending = 0; /* octave error: ignore */
     } else if (t->pending > 0 && near_ratio(est, t->pending, 1.f)) {
-        t->bpm = est;   /* confirmed tempo change */
+        t->bpm = est;   /* confirmed tempo change: the old phase means nothing */
         t->pending = 0;
+        t->have_grid = 0;
     } else {
         t->pending = est;
     }
 
     t->period = 60.0 / t->bpm;
-    int span = (int)(fmax(PHASE_FIT_S, PHASE_FIT_BEATS * t->period) / t->ws);
-    lock_phase(t, n, span, now_s);
+    lock_phase(t, n, n, now_s);
     t->off_kicks = 0;
 }
 
@@ -328,7 +349,8 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
 
     if (now_s >= t->next_est) {
         estimate(t, now_s);
-        while (t->next_est <= now_s) t->next_est += TEMPO_EVERY_S;
+        double step = t->bpm > 0 ? TEMPO_EVERY_S : TEMPO_RETRY_S;
+        while (t->next_est <= now_s) t->next_est += step;
     }
     if (t->period > 0 && kick)
         nudge(t, now_s);
