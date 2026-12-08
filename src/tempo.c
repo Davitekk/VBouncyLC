@@ -23,7 +23,10 @@
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it ... */
 #define NUDGE_FREQ       0.025 /* ... and lengthens the period by this times the miss */
 #define RELOCK_KICKS     4     /* this many kicks in a row off the grid: refit phase */
-#define PHASE_SWITCH     1.3f  /* a new phase must fit this much better than the current one */
+#define SUBDIV_TOL       0.06  /* kicks this close to 1/4, 1/2, 3/4 period are not off-grid */
+#define PHASE_REFINE     0.125f/* a refit keeps the phase within +-this many periods ... */
+#define PHASE_SWITCH     1.3f  /* ... unless another fits this much better, twice in a row */
+#define PHASE_AGREE      0.08  /* two candidate phases this close (in periods) agree */
 #define KERNEL_W         2.f   /* envelope steps; onsets this close count toward a grid point */
 #define FINE_SPAN       40     /* fine period search: +-4 % ... */
 #define FINE_STEP        0.001f/* ... in 0.1 % steps */
@@ -53,6 +56,8 @@ struct tempo {
     double next_beat;   /* next grid beat, s */
     double last_emit;   /* last emitted beat, s */
     int    off_kicks;   /* consecutive kicks off the grid */
+    int    have_cand;   /* the last refit preferred another phase ... */
+    double cand;        /* ... this far (in periods, [0, 1)) after the grid */
 };
 
 /* The flux of an onset lands in the window that ends after it, on average
@@ -244,9 +249,11 @@ static int unroll(tempo_t *t)
 }
 
 /* Re-anchor the grid (period t->period) on the latest `span` envelope steps.
- * The phase near the current one (+-1/4 period) is kept and refined unless
- * the best phase overall fits PHASE_SWITCH times better: kick + offbeat-bass
- * music scores the offbeat grid nearly as high as the beat grid. */
+ * The phase near the current one (+-1/8 period) is kept and refined unless
+ * the best phase overall fits PHASE_SWITCH times better on two refits in a
+ * row that agree on it: kick + offbeat-bass music scores the offbeat grid
+ * nearly as high as the beat grid, and syncopated kicks (drum'n'bass read at
+ * half tempo) win single refits now and then. */
 static void lock_phase(tempo_t *t, int n, int span, double now_s)
 {
     float p = (float)(t->period / t->ws);
@@ -260,9 +267,28 @@ static void lock_phase(tempo_t *t, int n, int span, double now_s)
         /* Envelope index of the current next_beat, then its grid offset. */
         double ic = (n - 1) - (now_s - latency(t) - t->next_beat) / t->ws;
         float cur = (float)(ic - p * floor(ic / p)), phi_cur;
-        float here = fit_phase_in(t, m, p, cur - 0.25f * p, 0.5f * p, &phi_cur);
-        if (!(best > PHASE_SWITCH * here))
+        float here = fit_phase_in(t, m, p, cur - PHASE_REFINE * p, 2.f * PHASE_REFINE * p,
+                                  &phi_cur);
+        if (!(here > 0))
+            phi_cur = cur; /* nothing near the grid: keep it as it is */
+        if (best > PHASE_SWITCH * here) {
+            double rel = (phi - cur) / p;
+            rel -= floor(rel);
+            double gap = fabs(rel - t->cand);
+            if (gap > 0.5) gap = 1 - gap;
+            if (t->have_cand && gap <= PHASE_AGREE) {
+                t->have_cand = 0;           /* second refit agrees: switch */
+            } else {
+                t->have_cand = 1;
+                t->cand = rel;
+                phi = phi_cur;
+            }
+        } else {
+            t->have_cand = 0;
             phi = phi_cur;
+        }
+    } else {
+        t->have_cand = 0;
     }
     /* Latest grid point at or before the newest window. */
     double g = phi + p * floor((n - 1 - phi) / p);
@@ -313,6 +339,7 @@ static void estimate(tempo_t *t, double now_s)
             t->period = 0;
             t->pending = 0;
             t->have_grid = 0;
+            t->have_cand = 0;
             t->misses = 0;
             t->fresh = 0;
         }
@@ -351,12 +378,18 @@ static void estimate(tempo_t *t, double now_s)
 /* A detector kick near a predicted beat pulls the grid toward it and adjusts
  * the period a little (so a drifting live tempo is followed between
  * estimates); a run of kicks off the grid (a seek, a phase jump) refits the
- * phase. */
+ * phase. A kick on the half beat pulls toward that half beat (drum'n'bass
+ * read at half tempo has its main kick there); one on a quarter beat
+ * (syncopation) counts as neither. */
 static void nudge(tempo_t *t, double now_s)
 {
     double tk = now_s - latency(t);
     double b1 = t->next_beat, b0 = b1 - t->period;
     double d = fabs(tk - b0) < fabs(tk - b1) ? tk - b0 : tk - b1;
+    double f = (tk - b0) / t->period;
+    f -= floor(f);
+    if (fabs(f - 0.5) <= SUBDIV_TOL)
+        d = (f - 0.5) * t->period; /* on the half beat: as good a reference */
     if (fabs(d) <= NUDGE_WINDOW * t->period) {
         t->next_beat += NUDGE_GAIN * d;
         double base = 60.0 / t->est_bpm;
@@ -365,6 +398,9 @@ static void nudge(tempo_t *t, double now_s)
         t->period = p < lo ? lo : p > hi ? hi : p;
         t->bpm = (float)(60.0 / t->period);
         t->off_kicks = 0;
+    } else if (fabs(f - 0.5) <= SUBDIV_TOL || fabs(f - 0.25) <= SUBDIV_TOL ||
+               fabs(f - 0.75) <= SUBDIV_TOL) {
+        /* syncopated kick: leave the count alone */
     } else if (++t->off_kicks >= RELOCK_KICKS) {
         int n = unroll(t);
         lock_phase(t, n, (int)((RELOCK_KICKS - 0.5) * t->period / t->ws), now_s);

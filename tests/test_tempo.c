@@ -558,6 +558,59 @@ static void test_tempo_drift(void)
     CHECK(lo >= 95 && hi <= 113);
 }
 
+/* 174 BPM drum'n'bass: kicks on 1 and the "and" of 3, snares on 2 and 4.
+ * Read at 87 or 174 BPM, the grid must hold its phase: no jumps onto the
+ * syncopated kick. Also without snares and with both kicks equally loud,
+ * where either kick makes as good a grid: it must pick one and keep it. */
+static void dnb_run(unsigned rate, int snares, float sync_amp)
+{
+    ev_reset(7);
+    double p = 60.0 / 174;
+    int b = 0;
+    for (double t = 0; t < 60; t += p, b++) {
+        truth[ntruth++] = t;
+        if (b % 4 == 0) ev_add(t, EV_KICK, 0.9f);
+        if (b % 4 == 2) ev_add(t + p / 2, EV_KICK, sync_amp);
+        if (snares && b % 2 == 1) ev_add(t, EV_SNARE, 1);
+    }
+    ev_sort();
+    drive(rate, 2, 60, s_events, 1024);
+    double first = -1;
+    for (int i = 0; i < npush; i++)
+        if (push_bpm[i] != 0) { first = push_t[i]; break; }
+    int bad_bpm = 0, jumps = 0;
+    double worst = 0;
+    for (int i = 0; i < npush; i++)
+        if (first >= 0 && push_t[i] >= first) {
+            float x = push_bpm[i];
+            if (!(fabsf(x - 87) <= 1.5f || fabsf(x - 174) <= 1.5f)) bad_bpm++;
+        }
+    for (int i = 1; i < nbeats; i++) {
+        double dev = fabs(beats[i] - beats[i - 1] - 60.0 / bpm_at(beat_now[i]));
+        if (dev > worst) worst = dev;
+        if (dev > 0.030) jumps++;
+    }
+    int n;
+    double mean, e = truth_err(first, &mean, &n);
+    printf("  %u Hz, %s, kick 2 at %.1f: first bpm at %.2f s, %.2f at 60 s, %d off-tempo; "
+           "%d beats, worst interval error %.1f ms, %d jumps; vs 174 grid mean %.1f, worst %.1f ms\n",
+           rate, snares ? "snares" : "no snares", sync_amp, first, bpm_at(60), bad_bpm, nbeats,
+           worst * 1000, jumps, mean * 1000, e * 1000);
+    CHECK(first > 0 && first <= 8);
+    CHECK(bad_bpm == 0);
+    CHECK(nbeats >= 60);
+    CHECK(jumps == 0);
+}
+
+static void test_tempo_dnb(void)
+{
+    dnb_run(44100, 1, 0.7f);
+    dnb_run(48000, 1, 0.7f);
+    dnb_run(48000, 1, 1.0f);
+    dnb_run(44100, 0, 0.9f);
+    dnb_run(48000, 0, 0.9f);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -580,6 +633,7 @@ int main(void)
     RUN(test_tempo_random_notes);
     RUN(test_tempo_pad_intro);
     RUN(test_tempo_drift);
+    RUN(test_tempo_dnb);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }
