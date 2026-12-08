@@ -114,6 +114,14 @@ vlc --audio-visual=bouncycone --bouncycone-mix --bouncycone-jelly=3 --bouncycone
 
 Changes apply from the next track.
 
+### VLC jumps in front of other windows when the next song starts
+
+That's a VLC setting, not the plugin: VLC brings its window to the front whenever
+a video starts, and it starts the visualization again for every song (its own
+visualizations do the same). To stop it: **Tools → Preferences → Show settings:
+All → Interface → Main interfaces → Qt → *When to raise the interface* →
+Never**, then **Save**. Or from the command line: `--qt-auto-raise=0`.
+
 ### Why isn't it in Audio → Visualizations?
 
 VLC 3 hard-codes that menu in its core, so third-party plugins can't add
