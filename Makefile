@@ -1,8 +1,10 @@
 CC ?= cc
 EXTRA_CFLAGS ?=
+PLUGINSDIR ?= $(shell pkg-config --variable=pluginsdir vlc-plugin)
+DESTPLUGIN = $(DESTDIR)$(PLUGINSDIR)/visualization/libbouncycone_plugin.so
 CFLAGS = -std=gnu11 -O2 -Wall -Wextra -fPIC $(EXTRA_CFLAGS)
 
-.PHONY: all test clean
+.PHONY: all test clean install uninstall
 
 VLC_CFLAGS = $(shell pkg-config --cflags vlc-plugin) -DMODULE_STRING=\"bouncycone\"
 VLC_LIBS = $(shell pkg-config --libs vlc-plugin)
@@ -28,3 +30,11 @@ build/test_draw: tests/test_draw.c src/draw.c src/draw.h
 
 clean:
 	rm -rf build
+
+install: all
+	install -Dm644 build/libbouncycone_plugin.so $(DESTPLUGIN)
+	$(if $(DESTDIR),,-$(PLUGINSDIR)/../vlc-cache-gen $(PLUGINSDIR))
+
+uninstall:
+	rm -f $(DESTPLUGIN)
+	$(if $(DESTDIR),,-$(PLUGINSDIR)/../vlc-cache-gen $(PLUGINSDIR))

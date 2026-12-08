@@ -1,0 +1,68 @@
+# Bouncy Cone
+
+A silly [VLC](https://www.videolan.org/vlc/) 3.x visualization plugin: VLC's
+own traffic cone bounces to the beat of whatever you are playing. Squash,
+stretch, repeat.
+
+<!-- TODO: add docs/bouncy-cone.gif -->
+![Bouncy Cone](docs/bouncy-cone.gif)
+
+*(GIF coming soon.)*
+
+## Requirements
+
+- VLC **3.x** (not VLC 4)
+- Linux only for now (Windows is planned)
+
+Build dependencies:
+
+- Arch: `vlc`
+- Debian/Ubuntu: `libvlccore-dev libvlc-dev build-essential pkg-config`
+
+## Install
+
+```sh
+make && sudo make install
+```
+
+`make install` copies the plugin into VLC's `visualization` plugin directory
+and refreshes VLC's plugin cache. `sudo make uninstall` removes it again.
+
+To try it without installing:
+
+```sh
+make
+VLC_PLUGIN_PATH=$PWD/build vlc --reset-plugins-cache --audio-visual=bouncycone song.mp3
+```
+
+## Turn it on
+
+In VLC: **Tools → Preferences → Show settings: All → Audio →
+*Audio visualizations* → Bouncy Cone**.
+
+Or from the command line:
+
+```sh
+vlc --audio-visual=bouncycone song.mp3
+```
+
+To turn it off, set *Audio visualizations* back to **Disable**.
+
+### Why isn't it in Audio → Visualizations?
+
+VLC 3 hard-codes that menu in its core, so third-party plugins can't add
+themselves to it. The preferences route above is the way in.
+
+## About the cone
+
+The cone is VLC's real icon, read at runtime from your own VLC install
+(`/usr/share/icons/hicolor/256x256/apps/vlc.png`). Nothing from VideoLAN ships
+in this repository. If the icon is missing, a drawn fallback cone appears
+instead.
+
+## Licence
+
+LGPL-2.1, see [LICENSE](LICENSE).
+
+VLC and the VLC cone are trademarks of VideoLAN. This project is not
+affiliated with or endorsed by VideoLAN.

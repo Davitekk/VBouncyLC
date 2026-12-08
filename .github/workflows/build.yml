@@ -1,0 +1,29 @@
+name: build
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libvlccore-dev libvlc-dev pkg-config build-essential
+      - name: Test and build
+        run: make test && make
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libbouncycone_plugin
+          path: build/libbouncycone_plugin.so
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: build/libbouncycone_plugin.so
