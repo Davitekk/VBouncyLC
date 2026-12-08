@@ -14,6 +14,11 @@
 #define TEMPO_STEADY     0.04f /* +-4 %: blend, confirm, or ignore as x2 / x1/2 */
 #define TEMPO_BLEND      0.3f  /* weight of a new estimate within +-4 % */
 #define TEMPO_SILENCE_S  1.0   /* no beats after this long below the floor */
+#define TEMPO_FLUX_MIN   0.15f /* log-energy rises below this are wobble, not onsets ... */
+#define TEMPO_FLUX_MAX   2.5f  /* ... and above this are capped (sound after silence) */
+#define TEMPO_CONF_LOCK  0.6f  /* periodicity score / envelope power to take a tempo ... */
+#define TEMPO_CONF_KEEP  0.4f  /* ... and to keep it (noise, speech, random notes: < 0.55) */
+#define TEMPO_MAX_MISSES 2     /* this many estimates in a row below KEEP: no tempo */
 #define NUDGE_WINDOW     0.15  /* a kick this close (in periods) to a beat ... */
 #define NUDGE_GAIN       0.2   /* ... moves the grid this far toward it */
 #define RELOCK_KICKS     4     /* this many kicks in a row off the grid: refit phase */
@@ -37,8 +42,10 @@ struct tempo {
     double last_now;    /* now_s of the previous push */
     double last_loud;   /* now_s of the last window above the floor */
     double next_est;    /* audio time of the next estimate */
-    float  bpm;         /* 0 until the first estimate */
+    float  bpm;         /* 0 while there is no tempo */
     float  pending;     /* an unconfirmed big change, 0 if none */
+    int    misses;      /* consecutive estimates without confidence */
+    int    fresh;       /* tempo just taken: confirm it after TEMPO_RETRY_S or drop it */
     double period;      /* grid period in s, 0 if no tempo yet */
     int    have_grid;   /* next_beat holds a fitted phase */
     double next_beat;   /* next grid beat, s */
@@ -166,8 +173,9 @@ static float acf(const float *x, int n, int lag)
 }
 
 /* Tempo in BPM from the envelope lin[0..n-1] (mean already removed into x),
- * or 0 if there is no clear periodicity. */
-static float estimate_bpm(tempo_t *t, float *x, int n)
+ * or 0 if there is too little to go on. *conf is the periodicity score over
+ * the envelope power: high for a beat, low for noise, speech or random notes. */
+static float estimate_bpm(tempo_t *t, float *x, int n, float *conf)
 {
     float fps = 1.f / t->ws;
     int lmin = (int)floorf(60.f * fps / TEMPO_MAX_BPM);
@@ -191,8 +199,10 @@ static float estimate_bpm(tempo_t *t, float *x, int n)
         if (sc[l - lmin + 1] > sc[best - lmin + 1])
             best = l;
     float b = sc[best - lmin + 1];
-    if (!(b > 0))
+    float r0 = acf(x, n, 0);
+    if (!(r0 > 0))
         return 0;
+    *conf = b / r0;
     float lag = (float)best + parabolic(sc[best - lmin], b, sc[best - lmin + 2]);
 
     /* Fine period: the grid that best covers the onsets, within +-4 %. */
@@ -286,21 +296,45 @@ static void estimate(tempo_t *t, double now_s)
             }
         x[i] = s / w - mean;
     }
-    float est = estimate_bpm(t, x, n);
+    float conf = 0;
+    float est = estimate_bpm(t, x, n, &conf);
     if (!(est > 0))
         return;
+    /* No clear beat. Without a tempo the estimate is simply retried; a tempo
+     * that keeps failing (the music became speech, noise...) is dropped. */
+    if (t->bpm == 0 && !(conf >= TEMPO_CONF_LOCK))
+        return;
+    /* A tempo just taken must be confirmed by a second confident estimate. */
+    if (!(conf >= (t->fresh ? TEMPO_CONF_LOCK : TEMPO_CONF_KEEP))) {
+        if (t->fresh || ++t->misses >= TEMPO_MAX_MISSES) {
+            t->bpm = 0;
+            t->period = 0;
+            t->pending = 0;
+            t->have_grid = 0;
+            t->misses = 0;
+            t->fresh = 0;
+        }
+        return;
+    }
+    /* The current tempo failed its last estimate: a confident new one
+     * replaces it straight away. */
+    int weak = t->misses > 0 && conf >= TEMPO_CONF_LOCK;
+    t->misses = 0;
+    t->fresh = 0;
 
     if (t->bpm == 0) {
         t->bpm = est;
         t->pending = 0;
+        t->fresh = 1;
     } else if (near_ratio(est, t->bpm, 1.f)) {
         t->bpm = (1.f - TEMPO_BLEND) * t->bpm + TEMPO_BLEND * est;
         t->pending = 0;
     } else if (near_ratio(est, t->bpm, 2.f) || near_ratio(est, t->bpm, 0.5f)) {
         t->pending = 0; /* octave error: ignore */
-    } else if (t->pending > 0 && near_ratio(est, t->pending, 1.f)) {
+    } else if (weak || (t->pending > 0 && near_ratio(est, t->pending, 1.f))) {
         t->bpm = est;   /* confirmed tempo change: the old phase means nothing */
         t->pending = 0;
+        t->fresh = weak;
         t->have_grid = 0;
     } else {
         t->pending = est;
@@ -339,7 +373,8 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
     float flux = 0;
     if (loud) {
         flux = logf(energy + 1e-6f) - logf(t->e_prev + 1e-6f);
-        if (flux < 0) flux = 0;
+        if (flux < TEMPO_FLUX_MIN) flux = 0;
+        if (flux > TEMPO_FLUX_MAX) flux = TEMPO_FLUX_MAX;
         t->last_loud = now_s;
     }
     t->e_prev = energy;
@@ -349,7 +384,7 @@ int tempo_push(tempo_t *t, float energy, int kick, double now_s, double *beat_t)
 
     if (now_s >= t->next_est) {
         estimate(t, now_s);
-        double step = t->bpm > 0 ? TEMPO_EVERY_S : TEMPO_RETRY_S;
+        double step = t->bpm > 0 && !t->fresh ? TEMPO_EVERY_S : TEMPO_RETRY_S;
         while (t->next_est <= now_s) t->next_est += step;
     }
     if (t->period > 0 && kick)

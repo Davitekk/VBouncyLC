@@ -80,6 +80,88 @@ static float s_shifted(double t)
     return kick_wave(fmod(t - 15.2, 0.5)) * (t >= 15.2);
 }
 
+/* ---- event-list signals (after the review harness) -------------------- */
+
+/* A pitch-swept kick, a noisy snare and noise hi-hats as in real drums. */
+static unsigned long long ev_seed, noise_seed;
+static double ev_rand(void)    /* building the event lists */
+{
+    ev_seed = ev_seed * 6364136223846793005ull + 1442695040888963407ull;
+    return (double)((ev_seed >> 11) & ((1ull << 53) - 1)) / (double)(1ull << 53);
+}
+static double noise(void)      /* noise inside the signal, in [-1, 1) */
+{
+    noise_seed = noise_seed * 6364136223846793005ull + 1442695040888963407ull;
+    return 2 * (double)((noise_seed >> 11) & ((1ull << 53) - 1)) / (double)(1ull << 53) - 1;
+}
+static double drum_kick(double tau, double amp)
+{
+    return tau >= 0 && tau < 0.15 ? amp * sin(TAU * (50 + 60 * exp(-20 * tau)) * tau) * exp(-18 * tau) : 0;
+}
+static double drum_snare(double tau)
+{
+    return tau >= 0 && tau < 0.15 ? (0.4 * sin(TAU * 190 * tau) + 0.5 * noise()) * exp(-25 * tau) : 0;
+}
+static double drum_hat(double tau)
+{
+    return tau >= 0 && tau < 0.05 ? 0.2 * noise() * exp(-60 * tau) : 0;
+}
+/* A 130 Hz syllable, 0.1 s long, loudness varying from one to the next. */
+static double syllable(double tau, double at)
+{
+    return tau >= 0 && tau < 0.1
+        ? 0.5 * sin(TAU * 130 * tau) * sin(TAU * tau / 0.2) * (0.6 + 0.4 * sin(TAU * 3 * at)) : 0;
+}
+
+#define MAX_EV 4096
+enum { EV_KICK, EV_SNARE, EV_SYLLABLE };
+static double ev_t[MAX_EV];
+static float  ev_a[MAX_EV];
+static int    ev_kind[MAX_EV], ev_n, ev_i;
+static double truth[MAX_EV];   /* the music's real beats */
+static int    ntruth;
+static int    ev_hats;         /* hi-hats every 1/8 s */
+static double ev_pad_until;    /* quiet 80 Hz pad before this time */
+static double ev_drone;        /* level of a steady 98 Hz drone */
+
+static void ev_reset(unsigned long long seed)
+{
+    ev_seed = seed;
+    ev_n = ntruth = 0;
+    ev_hats = 1;
+    ev_pad_until = 0;
+    ev_drone = 0;
+}
+static void ev_add(double t, int kind, float amp)
+{
+    if (ev_n < MAX_EV) { ev_t[ev_n] = t; ev_kind[ev_n] = kind; ev_a[ev_n++] = amp; }
+}
+static float s_events(double t)
+{
+    if (t == 0) { ev_i = 0; noise_seed = 99; }
+    while (ev_i < ev_n && ev_t[ev_i] < t - 0.2) ev_i++;
+    double v = 0;
+    for (int i = ev_i; i < ev_n && ev_t[i] <= t; i++) {
+        double tau = t - ev_t[i];
+        if (ev_kind[i] == EV_KICK) v += drum_kick(tau, ev_a[i]);
+        else if (ev_kind[i] == EV_SNARE) v += drum_snare(tau);
+        else v += syllable(tau, ev_t[i]);
+    }
+    if (ev_hats) v += drum_hat(fmod(t, 0.125));
+    if (t < ev_pad_until) v += 0.05 * sin(TAU * 80 * t) * (0.7 + 0.3 * sin(TAU * 0.2 * t));
+    v += ev_drone * sin(TAU * 98 * t);
+    return (float)v;
+}
+
+/* Brown noise: leaky-integrated white noise, all rumble and no beat. */
+static float s_brown(double t)
+{
+    static double b;
+    if (t == 0) { b = 0; noise_seed = 7; }
+    b = 0.995 * b + 0.05 * noise();
+    return (float)b;
+}
+
 /* ---- driver ----------------------------------------------------------- */
 
 #define MAX_PUSH 4096
@@ -177,6 +259,34 @@ static int before_ok(double s)
     for (int i = 0; i < npush && push_t[i] < s; i++)
         if (push_bpm[i] != 0) return 0;
     return 1;
+}
+
+/* |beat - nearest real beat| over beats after `from` s: mean and max. */
+static double truth_err(double from, double *mean, int *count)
+{
+    double worst = 0, sum = 0;
+    int c = 0;
+    for (int i = 0; i < nbeats; i++) {
+        if (beats[i] <= from) continue;
+        double best = 1e9;
+        for (int j = 0; j < ntruth; j++)
+            if (fabs(beats[i] - truth[j]) < best) best = fabs(beats[i] - truth[j]);
+        if (best > worst) worst = best;
+        sum += best;
+        c++;
+    }
+    if (mean) *mean = c ? sum / c : 0;
+    if (count) *count = c;
+    return worst;
+}
+
+/* Largest reported bpm over the whole run (0 if never any). */
+static float bpm_max(void)
+{
+    float hi = 0;
+    for (int i = 0; i < npush; i++)
+        if (push_bpm[i] > hi) hi = push_bpm[i];
+    return hi;
 }
 
 /* ---- tests ------------------------------------------------------------ */
@@ -335,6 +445,77 @@ static void test_tempo_first_estimate_retries(void)
     CHECK(fabs(bpm_at(13) - 120) <= 1.5);
 }
 
+/* No beat in the music: no tempo, no beats. */
+static void test_tempo_brown_noise(void)
+{
+    drive(44100, 2, 30, s_brown, 1024);
+    printf("  max bpm %.2f, %d beats\n", bpm_max(), nbeats);
+    CHECK(bpm_max() == 0);
+    CHECK(nbeats == 0);
+}
+
+/* Speech: 130 Hz syllables, irregular, 3-6 per second, with pauses. */
+static void test_tempo_speech(void)
+{
+    ev_reset(11);
+    ev_hats = 0;
+    for (double t = 0; t < 30; ) {
+        ev_add(t, EV_SYLLABLE, 1);
+        t += 0.12 + 0.25 * ev_rand();
+        if (ev_rand() < 0.1) t += 0.6 * ev_rand();
+    }
+    drive(44100, 2, 30, s_events, 1024);
+    printf("  %d syllables: max bpm %.2f, %d beats\n", ev_n, bpm_max(), nbeats);
+    CHECK(bpm_max() == 0);
+    CHECK(nbeats == 0);
+}
+
+/* Classical-like: bass notes of random loudness at random times over a drone. */
+static void test_tempo_random_notes(void)
+{
+    ev_reset(7);
+    ev_drone = 0.1;
+    for (double t = 0; t < 30; t += 0.3 + 1.5 * ev_rand())
+        ev_add(t, EV_KICK, (float)(0.2 + 0.5 * ev_rand()));
+    drive(44100, 2, 30, s_events, 1024);
+    printf("  %d notes: max bpm %.2f, %d beats\n", ev_n, bpm_max(), nbeats);
+    CHECK(bpm_max() == 0);
+    CHECK(nbeats == 0);
+}
+
+/* 12 s of a quiet, slowly swelling 80 Hz pad, then 124 BPM kicks: no tempo
+ * from the pad, then 124 within 8 s of the drop and locked to the kicks. */
+static void test_tempo_pad_intro(void)
+{
+    ev_reset(7);
+    ev_pad_until = 12;
+    for (double t = 12; t < 30; t += 60.0 / 124) {
+        ev_add(t, EV_KICK, 0.8f);
+        truth[ntruth++] = t;
+    }
+    drive(44100, 2, 30, s_events, 1024);
+    float lo = 1e9f, hi = 0;
+    for (int i = 0; i < npush; i++)
+        if (push_bpm[i] != 0) {
+            if (push_bpm[i] < lo) lo = push_bpm[i];
+            if (push_bpm[i] > hi) hi = push_bpm[i];
+        }
+    int n;
+    double mean, e = truth_err(20, &mean, &n);
+    int pad_beats = 0;
+    for (int i = 0; i < nbeats; i++)
+        if (beats[i] < 12) pad_beats++;
+    printf("  bpm %.2f at 20 s, reported %.2f..%.2f, %d beats in the pad, "
+           "%d after 20 s: mean %.1f ms, worst %.1f ms\n",
+           bpm_at(20), lo, hi, pad_beats, n, mean * 1000, e * 1000);
+    CHECK(before_ok(12));
+    CHECK(pad_beats == 0);
+    CHECK(fabs(bpm_at(20) - 124) <= 1.5);
+    CHECK(lo >= 120 && hi <= 128);
+    CHECK(n >= 19);
+    CHECK(e <= 0.030);
+}
+
 static void test_tempo_free_null(void) { tempo_free(NULL); CHECK(1); }
 
 #define RUN(t) do { int before = failures; t(); printf("%s %s\n", failures == before ? "ok  " : "FAIL", #t); } while (0)
@@ -352,6 +533,10 @@ int main(void)
     RUN(test_tempo_phase_shift_relocks);
     RUN(test_tempo_offbeat_bass);
     RUN(test_tempo_first_estimate_retries);
+    RUN(test_tempo_brown_noise);
+    RUN(test_tempo_speech);
+    RUN(test_tempo_random_notes);
+    RUN(test_tempo_pad_intro);
     RUN(test_tempo_free_null);
     return failures ? 1 : 0;
 }
