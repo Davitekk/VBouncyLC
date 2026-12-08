@@ -8,7 +8,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Oldest supported runner: the release .so needs glibc no newer than the user's.
+    runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:

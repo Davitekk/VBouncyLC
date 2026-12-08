@@ -3,6 +3,7 @@ EXTRA_CFLAGS ?=
 PLUGINSDIR ?= $(shell pkg-config --variable=pluginsdir vlc-plugin)
 DESTPLUGIN = $(DESTDIR)$(PLUGINSDIR)/visualization/libbouncycone_plugin.so
 CFLAGS = -std=gnu11 -O2 -Wall -Wextra -fPIC $(EXTRA_CFLAGS)
+CHECK_PLUGINSDIR = $(if $(PLUGINSDIR),,$(error PLUGINSDIR is empty: pkg-config cannot find vlc-plugin. Install the VLC plugin development files or pass PLUGINSDIR=/path/to/vlc/plugins))
 
 .PHONY: all test clean install uninstall
 
@@ -14,7 +15,7 @@ all: build/libbouncycone_plugin.so
 
 build/libbouncycone_plugin.so: $(SRCS) $(wildcard src/*.h)
 	@mkdir -p build
-	$(CC) $(CFLAGS) $(VLC_CFLAGS) -shared -o $@ $(SRCS) $(VLC_LIBS) -lm
+	$(CC) $(CFLAGS) -fvisibility=hidden $(VLC_CFLAGS) -shared -o $@ $(SRCS) $(VLC_LIBS) -lm
 
 test: build/test_bounce build/test_draw
 	./build/test_bounce
@@ -32,9 +33,11 @@ clean:
 	rm -rf build
 
 install: all
+	$(CHECK_PLUGINSDIR)
 	install -Dm644 build/libbouncycone_plugin.so $(DESTPLUGIN)
 	$(if $(DESTDIR),,-$(PLUGINSDIR)/../vlc-cache-gen $(PLUGINSDIR))
 
 uninstall:
+	$(CHECK_PLUGINSDIR)
 	rm -f $(DESTPLUGIN)
 	$(if $(DESTDIR),,-$(PLUGINSDIR)/../vlc-cache-gen $(PLUGINSDIR))
