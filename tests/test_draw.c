@@ -255,7 +255,7 @@ static void test_blur(void)
     draw_blit_rotated(fb, W, H, P, &img, 32, 40, 10, 20, 0.3f);
     memcpy(ref, fb, sizeof fb);
     reset(BG);
-    CHECK(draw_blit_blur(fb, W, H, P, imgs, same, 3) == 0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, same, 3, NULL) == 0);
     int worst = 0;
     for (int i = 0; i < P * H; i++)
         for (int sh = 0; sh < 24; sh += 8) {
@@ -267,7 +267,7 @@ static void test_blur(void)
 
     blit_pose_t apart[2] = { { 16, 40, 10, 20, 0 }, { 48, 40, 10, 20, 0 } };
     reset(0);
-    CHECK(draw_blit_blur(fb, W, H, P, imgs, apart, 2) == 0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, apart, 2, NULL) == 0);
     for (int sh = 0; sh < 24; sh += 8) {
         unsigned a = (px(16, 30) >> sh) & 0xff, b = (px(48, 30) >> sh) & 0xff;
         CHECK(a >= 126 && a <= 129 && b >= 126 && b <= 129);
@@ -276,10 +276,37 @@ static void test_blur(void)
 
     blit_pose_t off[1] = { { -500, -500, 10, 20, 0 } };
     reset(BG);
-    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 1) == 0);
-    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 0) == 0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 1, NULL) == 0);
+    CHECK(draw_blit_blur(fb, W, H, P, imgs, off, 0, NULL) == 0);
     CHECK(px(32, 30) == BG && guards_ok());
     puts("ok test_blur");
+}
+
+static void test_hue(void)
+{
+    float m[9];
+    draw_hue_matrix(0.f, m);
+    for (int i = 0; i < 9; i++) CHECK(fabsf(m[i] - (i % 4 == 0 ? 1.f : 0.f)) < 1e-5f);
+
+    uint32_t white[4] = { 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF };
+    uint32_t orange[4] = { 0xFFFF8000, 0xFFFF8000, 0xFFFF8000, 0xFFFF8000 };
+    rgba_image_t wi = { 2, 2, white }, oi = { 2, 2, orange };
+    for (int k = 0; k < 8; k++) {
+        draw_hue_matrix(k / 8.f, m);
+        reset(0);
+        draw_blit_rotated_cm(fb, W, H, P, &wi, 32, 40, 10, 20, 0, m);
+        uint32_t p = px(32, 30);
+        for (int sh = 0; sh < 24; sh += 8) CHECK(((p >> sh) & 0xff) >= 0xFB); /* white stays white */
+    }
+    draw_hue_matrix(0.5f, m);
+    reset(0);
+    draw_blit_rotated_cm(fb, W, H, P, &oi, 32, 40, 10, 20, 0, m);
+    uint32_t p = px(32, 30);
+    unsigned r = (p >> 16) & 0xff, b = p & 0xff;
+    printf("  orange at half a turn: %06X\n", p);
+    CHECK(b > r + 60);                                                       /* now blue */
+    CHECK(guards_ok());
+    puts("ok test_hue");
 }
 
 int main(void)
@@ -297,5 +324,6 @@ int main(void)
     test_downscale_noop();
     test_squash_half_copy();
     test_blur();
+    test_hue();
     return fails ? 1 : 0;
 }

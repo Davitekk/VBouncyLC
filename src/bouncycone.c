@@ -74,6 +74,12 @@ vlc_module_begin()
                            N_("Frames per second. VLC 3 often cannot show more than about "
                               "60: above that it skips frames and the bounce looks choppier. "
                               "Motion blur makes 60 look smoother instead"), false)
+    add_bool("bouncycone-rgb", false, N_("RGB cone"),
+             N_("Cycle the cone's colour through the rainbow"), false)
+    add_float_with_range("bouncycone-rgb-speed", 1.0, 0.1, 10.0,
+                         N_("RGB speed"),
+                         N_("How fast the colours change: 1 goes round the rainbow every "
+                            "4 seconds, 2 twice as fast"), false)
     add_bool("bouncycone-blur", false, N_("Motion blur"),
              N_("Blur the cone along its motion, like a camera"), false)
     add_float_with_range("bouncycone-tempo-every", 2.0, 0.1, 60.0,
@@ -110,6 +116,8 @@ struct filter_sys_t {
     unsigned        fps;
     bool            blur;
     double          shutter;     /* blur length, s */
+    bool            rgb;
+    float           rgb_speed;   /* rainbow turns per 4 s */
     struct { double t; dance_pose_t p; } hist[BC_HIST]; /* poses, oldest first in ring */
     unsigned        hist_head, hist_n;
     atomic_bool     seeked;      /* set by Flush, taken by the worker */
@@ -312,6 +320,13 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
     dance_pose_t p = sys->blur ? sample_poses(sys, t) : dance_pose(sys->dance, t);
     dance_pose_t p0 = sys->blur ? pose_at(sys, t - sys->shutter) : p;
 
+    float cm_buf[9], *cm = NULL;
+    if (sys->rgb) {
+        double turns = t * sys->rgb_speed / 4.0;
+        draw_hue_matrix((float)(turns - floor(turns)), cm_buf);
+        cm = cm_buf;
+    }
+
     /* One copy per ~2 px of motion over the shutter time: none at rest. */
     int n = 1;
     if (sys->blur) {
@@ -329,11 +344,12 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
             poses[i] = (blit_pose_t){ d.x, d.y, d.w, d.h, d.angle };
             imgs[i] = pick_img(sys, d.h);
         }
-        if (draw_blit_blur(fb, BC_W, BC_H, pitch, imgs, poses, n) != 0)
+        if (draw_blit_blur(fb, BC_W, BC_H, pitch, imgs, poses, n, cm) != 0)
             n = 1; /* no memory: draw it sharp */
     }
     if (n == 1)
-        draw_blit_rotated(fb, BC_W, BC_H, pitch, pick_img(sys, p.h), p.x, p.y, p.w, p.h, p.angle);
+        draw_blit_rotated_cm(fb, BC_W, BC_H, pitch, pick_img(sys, p.h), p.x, p.y, p.w, p.h,
+                             p.angle, cm);
 
     pic->date = date;
     vout_PutPicture(sys->p_vout, pic);
@@ -491,6 +507,10 @@ static int Open(vlc_object_t *obj)
     if (!(strength >= 0.25f)) strength = 0.25f; /* also catches NaN */
     if (strength > 4.f) strength = 4.f;
     sys->shutter = strength * BC_SHUTTER;
+    sys->rgb = var_InheritBool(p_filter, "bouncycone-rgb");
+    sys->rgb_speed = var_InheritFloat(p_filter, "bouncycone-rgb-speed");
+    if (!(sys->rgb_speed >= 0.1f)) sys->rgb_speed = 0.1f; /* also catches NaN */
+    if (sys->rgb_speed > 10.f) sys->rgb_speed = 10.f;
 
     dance_layout_t layout = dance_layout((float)sys->img.w / (float)sys->img.h,
                                          (int)size, intensity, dance,

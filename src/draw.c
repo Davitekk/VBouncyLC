@@ -77,7 +77,7 @@ static int blit_box(unsigned w, unsigned h, const rgba_image_t *img,
  * 4 per pixel whose top-left pixel is frame pixel (ax, ay), astride wide. */
 static void blit_core(const rgba_image_t *img, float bx, float by, float dw, float dh,
                       float angle, const int box[4], uint32_t *fb, unsigned pitch,
-                      float *acc, int ax, int ay, int astride, float gain)
+                      float *acc, int ax, int ay, int astride, float gain, const float *cm)
 {
     float s = sinf(angle), c = cosf(angle);
     /* image right = (c, s); image up = (s, -c) in frame coordinates */
@@ -111,6 +111,15 @@ static void blit_core(const rgba_image_t *img, float bx, float by, float dw, flo
                 b += pa * (float)(p & 0xff);
             }
             if (a <= 0.f) continue;
+            if (cm) {                      /* recolour, staying a valid premultiplied colour */
+                float top = a * 255.f;
+                float nr = cm[0] * r + cm[1] * g + cm[2] * b;
+                float ng = cm[3] * r + cm[4] * g + cm[5] * b;
+                float nb = cm[6] * r + cm[7] * g + cm[8] * b;
+                r = nr < 0.f ? 0.f : nr > top ? top : nr;
+                g = ng < 0.f ? 0.f : ng > top ? top : ng;
+                b = nb < 0.f ? 0.f : nb > top ? top : nb;
+            }
             float inv = 1.f / 255.f;       /* premultiplied colour in 0..255 */
             if (acc) {
                 float *q = &acc[((size_t)(y - ay) * astride + (x - ax)) * 4];
@@ -133,16 +142,34 @@ static void blit_core(const rgba_image_t *img, float bx, float by, float dw, flo
     }
 }
 
-void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
-                       const rgba_image_t *img, float bx, float by, float dw, float dh, float angle)
+void draw_blit_rotated_cm(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
+                          const rgba_image_t *img, float bx, float by, float dw, float dh,
+                          float angle, const float *cm)
 {
     int box[4];
     if (fb && blit_box(w, h, img, bx, by, dw, dh, angle, box))
-        blit_core(img, bx, by, dw, dh, angle, box, fb, pitch, NULL, 0, 0, 0, 0);
+        blit_core(img, bx, by, dw, dh, angle, box, fb, pitch, NULL, 0, 0, 0, 0, cm);
+}
+
+void draw_blit_rotated(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
+                       const rgba_image_t *img, float bx, float by, float dw, float dh, float angle)
+{
+    draw_blit_rotated_cm(fb, w, h, pitch, img, bx, by, dw, dh, angle, NULL);
+}
+
+void draw_hue_matrix(float turns, float m[9])
+{
+    /* Rotation about the grey axis keeping luminance (Rec. 709 weights). */
+    float a = turns * 6.28318530717958647692f, c = cosf(a), s = sinf(a);
+    const float lr = 0.213f, lg = 0.715f, lb = 0.072f;
+    m[0] = lr + c * (1 - lr) - s * lr;      m[1] = lg - c * lg - s * lg;        m[2] = lb - c * lb + s * (1 - lb);
+    m[3] = lr - c * lr + s * 0.143f;        m[4] = lg + c * (1 - lg) + s * 0.140f; m[5] = lb - c * lb - s * 0.283f;
+    m[6] = lr - c * lr - s * (1 - lr);      m[7] = lg - c * lg + s * lg;        m[8] = lb + c * (1 - lb) + s * lb;
 }
 
 int draw_blit_blur(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
-                   const rgba_image_t *const *imgs, const blit_pose_t *poses, int n)
+                   const rgba_image_t *const *imgs, const blit_pose_t *poses, int n,
+                   const float *cm)
 {
     if (!fb || !imgs || !poses || n < 1) return 0;
     int u[4] = { INT_MAX, INT_MAX, INT_MIN, INT_MIN }, any = 0;
@@ -165,7 +192,7 @@ int draw_blit_blur(uint32_t *fb, unsigned w, unsigned h, unsigned pitch,
         const blit_pose_t *p = &poses[i];
         if (blit_box(w, h, imgs[i], p->bx, p->by, p->dw, p->dh, p->angle, b))
             blit_core(imgs[i], p->bx, p->by, p->dw, p->dh, p->angle, b, NULL, 0,
-                      acc, u[0], u[1], aw, 1.f / (float)n);
+                      acc, u[0], u[1], aw, 1.f / (float)n, cm);
     }
     for (int y = 0; y < ah; y++)
         for (int x = 0; x < aw; x++) {
