@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: LGPL-2.1-or-later */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,6 +198,49 @@ static void test_downscale_noop(void)
     puts("ok test_downscale_noop");
 }
 
+/* RMS error (green, interior rows) of an upright blit of 96-row stripes,
+ * 10 rows per period, squashed to dh, against the exact box average of the
+ * source rows each frame pixel covers; from_half draws from a half-height
+ * box-downscaled copy, as the glue does for strong squash. */
+static double squash_rms(int from_half, float dh, float by)
+{
+    const unsigned iw = 16, ih = 96;
+    rgba_image_t img = { iw, ih, malloc(iw * ih * 4) };
+    for (unsigned y = 0; y < ih; y++)
+        for (unsigned x = 0; x < iw; x++)
+            img.px[y * iw + x] = (y / 5) % 2 ? 0xFF000000u : 0xFFFFFFFFu;
+    if (from_half) CHECK(image_downscale_box(&img, ih / 2) == 0);
+    reset(0);
+    draw_blit_rotated(fb, W, H, P, &img, 32, by, 16, dh, 0);
+    double se = 0;
+    int n = 0;
+    for (int y = (int)ceilf(by - dh) + 1; y < (int)by - 1; y++) {
+        double v0 = (y - (by - dh)) * ih / dh, v1 = (y + 1 - (by - dh)) * ih / dh, s = 0;
+        for (int r = (int)v0; r <= (int)v1 && r < (int)ih; r++) {
+            double lo = r > v0 ? r : v0, hi = r + 1 < v1 ? r + 1 : v1;
+            if (hi > lo && (r / 5) % 2 == 0) s += 255 * (hi - lo);
+        }
+        double e = (double)((px(32, y) >> 8) & 0xff) - s / (v1 - v0);
+        se += e * e;
+        n++;
+    }
+    free(img.px);
+    return sqrt(se / n);
+}
+
+static void test_squash_half_copy(void)
+{
+    double full = 0, half = 0;
+    for (int k = 0; k < 10; k++) {   /* sub-pixel positions, as during a hop */
+        full += squash_rms(0, 0.45f * 48, 40 + 0.1f * (float)k) / 10;
+        half += squash_rms(1, 0.45f * 48, 40 + 0.1f * (float)k) / 10;
+    }
+    printf("  squash 0.45 of a 2H image: rms error %.1f from it, %.1f from the half copy\n", full, half);
+    CHECK(half < 0.7 * full);
+    CHECK(guards_ok());
+    puts("ok test_squash_half_copy");
+}
+
 int main(void)
 {
     test_clear();
@@ -210,5 +254,6 @@ int main(void)
     test_rot_edge_fade();
     test_downscale_unaligned();
     test_downscale_noop();
+    test_squash_half_copy();
     return fails ? 1 : 0;
 }

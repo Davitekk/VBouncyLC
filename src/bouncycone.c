@@ -21,6 +21,7 @@
 
 #include <math.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "bounce.h"
 #include "dance.h"
@@ -62,7 +63,8 @@ struct filter_sys_t {
     vout_thread_t  *p_vout;
     block_fifo_t   *fifo;
     vlc_thread_t    thread;
-    rgba_image_t    img;
+    rgba_image_t    img;       /* cone at twice its drawn height */
+    rgba_image_t    img_half;  /* box-downscaled to half that, for strong squash */
     beat_detector_t beat;
     tempo_t        *tempo;
     dance_t        *dance;
@@ -127,7 +129,10 @@ static void render(filter_sys_t *sys, mtime_t date, double t)
 
     draw_clear(fb, BC_W, BC_H, pitch, BC_BG);
     dance_pose_t p = dance_pose(sys->dance, t);
-    draw_blit_rotated(fb, BC_W, BC_H, pitch, &sys->img, p.x, p.y, p.w, p.h, p.angle);
+    /* Bilinear taps alias when shrinking more than ~3x (a strong squash
+     * of the 2H image): draw from the half-height copy then. */
+    const rgba_image_t *img = p.h < (float)sys->img.h / 3.f ? &sys->img_half : &sys->img;
+    draw_blit_rotated(fb, BC_W, BC_H, pitch, img, p.x, p.y, p.w, p.h, p.angle);
 
     pic->date = date;
     vout_PutPicture(sys->p_vout, pic);
@@ -149,7 +154,11 @@ static void on_window(filter_t *p_filter, double now)
             msg_Dbg(p_filter, "tempo %.1f BPM", bpm);
             sys->logged_bpm = bpm;
         }
-    } else if (sys->beat.last_kick) {
+    } else if (sys->logged_bpm != 0) {
+        msg_Dbg(p_filter, "tempo lost, no steady beat");
+        sys->logged_bpm = 0;
+    }
+    if (bpm == 0 && sys->beat.last_kick) {
         /* No tempo yet: hop on the detector's own beats. */
         double gap = now - sys->last_det_beat; /* +inf on the first one */
         if (gap < 0.25) gap = 0.25;
@@ -274,6 +283,13 @@ static int Open(vlc_object_t *obj)
                                          (int)size, intensity, dance);
     if (image_downscale_box(&sys->img, (unsigned)ceilf(2.f * layout.cone_h)) != 0)
         goto error_img;
+    sys->img_half = sys->img;
+    sys->img_half.px = malloc(sizeof(uint32_t) * sys->img.w * sys->img.h);
+    if (!sys->img_half.px)
+        goto error_img;
+    memcpy(sys->img_half.px, sys->img.px, sizeof(uint32_t) * sys->img.w * sys->img.h);
+    if (image_downscale_box(&sys->img_half, (sys->img.h + 1) / 2) != 0)
+        goto error_img;
 
     beat_init(&sys->beat, sys->rate);
     sys->tempo = tempo_new((float)sys->beat.window / (float)sys->rate);
@@ -303,6 +319,7 @@ error_img:
     dance_free(sys->dance);
     tempo_free(sys->tempo);
     free(sys->img.px);
+    free(sys->img_half.px);
     aout_filter_RequestVout(p_filter, sys->p_vout, NULL);
 error:
     p_filter->p_sys = NULL;
@@ -322,5 +339,6 @@ static void Close(vlc_object_t *obj)
     dance_free(sys->dance);
     tempo_free(sys->tempo);
     free(sys->img.px);
+    free(sys->img_half.px);
     free(sys);
 }
