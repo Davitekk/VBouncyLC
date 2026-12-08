@@ -8,8 +8,8 @@
 #define SQUASH_MIN 0.45f
 #define SQUASH_TOP 1.7f
 
-/* Squash spring: v1's soft, under-damped jiggle (k = 400, damping 10, as in
- * phys_step). Impulses are squash velocities (1/s), tuned for v1's range:
+/* Squash spring: v1's soft, under-damped jiggle (k = 400, damping 10, the
+ * constants of v1's removed physics step). Impulses are squash velocities (1/s), tuned for v1's range:
  * stretch peaks near 1.35 after take-off, squash dips near 0.57 on landing. */
 #define SPRING     400.f
 #define DAMPING     10.f
