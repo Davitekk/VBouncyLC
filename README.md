@@ -4,14 +4,14 @@ A silly [VLC](https://www.videolan.org/vlc/) 3.x visualization plugin: VLC's
 own traffic cone bounces to the beat of whatever you are playing. Squash,
 stretch, repeat.
 
-<!-- TODO: add docs/bouncy-cone.gif -->
-![Bouncy Cone](docs/bouncy-cone.gif)
-
-*(GIF coming soon.)*
+<!-- TODO: add docs/bouncy-cone.gif and show it here:
+![Bouncy Cone](docs/bouncy-cone.gif) -->
 
 ## Requirements
 
-- VLC **3.x** (not VLC 4)
+- VLC **3.x** (not VLC 4), installed from your distribution's packages
+  (pacman, apt, dnf, ...). The Snap and Flatpak builds of VLC are sandboxed
+  and won't load plugins from your system.
 - Linux only for now (Windows is planned)
 
 Build dependencies:
@@ -62,7 +62,7 @@ instead.
 
 ## Licence
 
-LGPL-2.1, see [LICENSE](LICENSE).
+LGPL-2.1-or-later, see [LICENSE](LICENSE).
 
 VLC and the VLC cone are trademarks of VideoLAN. This project is not
 affiliated with or endorsed by VideoLAN.
